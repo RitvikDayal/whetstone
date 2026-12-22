@@ -362,3 +362,16 @@ def test_cleanup_failure_does_not_replace_the_interrupt(monkeypatch):
 
     with pytest.raises(KeyboardInterrupt):
         sandbox.run_sandboxed("sleep 999", Path("/tmp/w"), _IMAGE, timeout=60)
+
+
+def test_git_metadata_is_mounted_read_only(tmp_path):
+    """A test rewriting .git could point the controller's next git command at
+    another repository; read-only, it cannot."""
+    (tmp_path / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+    argv = sandbox.docker_argv("x", tmp_path, _IMAGE, "n", {})
+    assert f"{tmp_path / '.git'}:{sandbox.CONTAINER_WORKDIR}/.git:ro" in argv
+    assert argv.count("-v") == 2
+
+
+def test_no_git_metadata_no_extra_mount(tmp_path):
+    assert sandbox.docker_argv("x", tmp_path, _IMAGE, "n", {}).count("-v") == 1

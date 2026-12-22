@@ -261,6 +261,10 @@ class _reverted:
                 path.unlink(missing_ok=True)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
+            # Reverting may have put HEAD's symlink here; writing through it
+            # would land outside the worktree. Remove the link, never its target.
+            if path.is_symlink():
+                path.unlink()
             path.write_bytes(content)
 
 

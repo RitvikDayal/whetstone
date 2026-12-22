@@ -192,9 +192,10 @@ def known_findings(conn: sqlite3.Connection, lens: str) -> dict[str, str]:
         conn.execute(
             "SELECT dedupe_key, state FROM findings WHERE lens = ? "
             "AND NOT (state = 'queued' AND (grade IS NULL OR grade = 'C')) "
-            "AND id NOT IN (SELECT finding_id FROM decisions "
-            "WHERE disposition = 'needs_evidence' "
-            "AND decided_at >= findings.updated_at)",
+            "AND NOT EXISTS (SELECT 1 FROM decisions d "
+            "WHERE d.finding_id = findings.id "
+            "AND d.disposition = 'needs_evidence' "
+            "AND d.decided_at >= findings.updated_at)",
             (lens,),
         ).fetchall()
     )

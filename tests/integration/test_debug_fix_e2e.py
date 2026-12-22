@@ -421,12 +421,13 @@ def test_a_needs_evidence_request_made_while_the_fix_ran_stands(checkout, state)
 
 
 class _Renamer(_Model):
-    """Implements by moving the protected file away, touching nothing else."""
+    """Implements by moving orders.py away, touching nothing else."""
 
     def run_stage(self, request):
         if request.stage != "implement":
             return super().run_stage(request)
         subprocess.run(["git", "mv", "orders.py", "moved.py"], cwd=request.cwd, check=True)
+        self.cwds.append(Path(request.cwd))
         return _ok({"changed_files": ["moved.py"], "summary": "moved",
                     "regression_test": {"path": "moved.py", "test_name": "t"}, "notes": None},
                    mutation="R moved.py")
@@ -440,3 +441,27 @@ def test_renaming_a_protected_file_away_is_caught(checkout, state):
     assert verified == [], "a protected change must not even reach verification"
     assert outcome.branch is None and outcome.patch is None
     assert any("orders.py" in r and "protects" in r for r in outcome.reasons)
+
+
+def test_a_rename_is_kept_whole(checkout, state):
+    """The origin of a rename is gone from the index; staging must not choke on
+    it, and the kept commit carries the move."""
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox():
+        row = _reproduced(conn)
+        outcome = fix_finding(conn, _cfg("img"), checkout, state, row, provider=_Renamer())
+    assert outcome.verified, outcome.reasons
+    files = _git(checkout, "ls-tree", "--name-only", outcome.branch).split()
+    assert "moved.py" in files and "orders.py" not in files
+
+
+def test_a_file_the_tests_changed_is_neither_verified_nor_kept(checkout, state):
+    """Not in the fix's list, so restaging only that list never saw it."""
+    def tamper(work):
+        (work / ".gitignore").write_text("changed by a test\n", encoding="utf-8")
+
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox(tamper):
+        row = _reproduced(conn)
+        outcome = fix_finding(conn, _cfg("img"), checkout, state, row, provider=_Model())
+    assert not outcome.verified
+    assert any("changed while" in r for r in outcome.reasons)
+    assert "changed by a test" not in Path(outcome.patch).read_text(encoding="utf-8")

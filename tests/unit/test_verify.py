@@ -298,3 +298,30 @@ def test_replay_does_not_write_through_a_committed_symlink(tmp_path, monkeypatch
     _stub_runs(monkeypatch, [0])
     assert replay(tree, "def test_x(): pass\n", "pytest", "img") == 0
     assert outside.read_text(encoding="utf-8") == "precious"
+
+
+def test_restoring_the_fix_does_not_write_through_heads_symlink(tmp_path):
+    """HEAD holds a symlink, the fix replaced it with a file. Reverting puts the
+    link back; restoring the fix must not then write through it."""
+    from whetstone.verify import _reverted
+
+    outside = tmp_path / "outside.py"
+    outside.write_text("precious\n", encoding="utf-8")
+    root = tmp_path / "tree"
+    root.mkdir()
+    _git(root, "init", "-b", "main", "-q")
+    _git(root, "config", "user.email", "t@e.com")
+    _git(root, "config", "user.name", "T")
+    try:
+        (root / "link.py").symlink_to(outside)
+    except OSError:
+        pytest.skip("this machine cannot create symlinks")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "link", "--no-gpg-sign", "-q")
+    (root / "link.py").unlink()
+    (root / "link.py").write_text("fixed\n", encoding="utf-8")
+
+    with _reverted(root, ["link.py"], keep="test_x.py"):
+        assert (root / "link.py").is_symlink()
+    assert outside.read_text(encoding="utf-8") == "precious\n"
+    assert (root / "link.py").read_text(encoding="utf-8") == "fixed\n"

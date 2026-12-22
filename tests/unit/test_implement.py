@@ -332,3 +332,11 @@ def test_the_hypothesis_reaches_the_rendered_prompt():
 
     rendered = _prompt_for(_CANDIDATE, _REPRODUCTION, _VERDICT)
     assert _CANDIDATE["root_cause_hypothesis"] in rendered
+
+
+def test_a_non_ascii_project_directory_is_read_as_utf8(tree):
+    from whetstone.lenses.code_defects.implement import _cwd_prefix
+
+    sub = tree / "配置"
+    sub.mkdir()
+    assert _cwd_prefix(sub) == "配置/"

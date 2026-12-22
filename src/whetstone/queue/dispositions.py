@@ -115,6 +115,7 @@ def apply(
     wake: str | None = None,
     assignee: str | None = None,
     now: str,
+    unchanged_since: str | None = None,
 ) -> str:
     """Apply *disposition* to *finding_id*. Returns the new state.
 
@@ -166,12 +167,19 @@ def apply(
         # `_resolve_state` counts this finding's own needs_evidence decisions,
         # so it has the same race and has to be inside too.
         row = conn.execute(
-            "SELECT id, lens, state FROM findings WHERE id = ?", (finding_id,)
+            "SELECT id, lens, state, updated_at FROM findings WHERE id = ?", (finding_id,)
         ).fetchone()
         if row is None:
             raise DispositionError(
                 f"no finding with id {finding_id!r}. Nothing was recorded -- "
                 "run `whetstone findings` to see the ids this project has."
+            )
+        if unchanged_since is not None and row["updated_at"] != unchanged_since:
+            # An automatic decision made on a stale read: a person decided in
+            # between, and theirs stands.
+            raise DispositionError(
+                f"finding {finding_id} changed after it was read, so this "
+                f"{disposition} was not applied over the newer decision."
             )
         current = row["state"]
         if current in TERMINAL:

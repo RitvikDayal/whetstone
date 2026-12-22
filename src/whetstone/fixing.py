@@ -42,7 +42,7 @@ from .lenses.base import Candidate, Evidence, EvidenceKind, RunContext, dedupe_k
 from .lenses.code_defects.implement import implement
 from .lenses.code_defects.reproduce import reproduce
 from .provider.base import Provider
-from .queue.dispositions import Disposition
+from .queue.dispositions import Disposition, DispositionError
 from .queue.dispositions import apply as apply_disposition
 from .sandbox import availability
 from .scope.resolver import is_write_forbidden
@@ -347,8 +347,10 @@ def fix_finding(
                     f"project), so it was discarded unverified and nothing was kept."
                 )
                 return outcome
-            # The tree verify is about to test, so _keep can prove it kept that one.
-            _git(tree, ["add", "--", *outcome.changed_files])
+            # The tree verify is about to test, so _keep can prove it kept that
+            # one. Everything, not a list: a rename's origin is no longer in the
+            # index, and a test may touch files the fix did not.
+            _git(tree, ["add", "-A"])
             tested = _git(tree, ["write-tree"])
             check = verify(
                 work,
@@ -361,22 +363,19 @@ def fix_finding(
             outcome.verified = check.verified
             outcome.reasons += check.reasons
             _keep(repo, tree, finding, outcome, base, root, short, run_id, tested)
-            # A person may have decided something while the fix ran; theirs
-            # stands. updated_at, not state: needs_evidence can leave state as is.
-            current = conn.execute(
-                "SELECT updated_at FROM findings WHERE id = ?", (finding.id,)
-            ).fetchone()
             if (
                 outcome.verified
-                and current is not None
-                and current[0] == finding.updated_at
                 and finding.state != "building"
                 and not finding.rule_id.startswith(REPORTED_RULE)
             ):
                 # A verified fix of a HUNTED finding is the implement decision
                 # the lens's track record counts. A person's own report is not
                 # evidence the hunt was right, so it never enters that ledger.
-                apply_disposition(conn, finding.id, Disposition.implement, now=_now())
+                try:
+                    apply_disposition(conn, finding.id, Disposition.implement, now=_now(),
+                                      unchanged_since=finding.updated_at)
+                except DispositionError as exc:
+                    outcome.reasons.append(f"no implement decision was recorded: {exc}")
     finally:
         outcome.cost_usd = _spend(budget)
         write_cost_record(
@@ -393,7 +392,7 @@ def _keep(
 ) -> None:
     """Commit the change in the worktree; always keep the patch, and keep a
     branch only for a verified fix -- an unverified one is for reading."""
-    _git(tree, ["add", "--", *outcome.changed_files])
+    _git(tree, ["add", "-A"])
     if outcome.verified and _git(tree, ["write-tree"]) != tested:
         # The suite runs with the worktree mounted writable.
         outcome.verified = False
@@ -401,6 +400,10 @@ def _keep(
             "the files changed while they were being verified, so what would be "
             "kept is not what passed. Kept as an unverified patch only."
         )
+    if tested:
+        # Commit exactly the tree that passed the boundary check and was tested;
+        # whatever the tests wrote afterwards stays in the throwaway worktree.
+        _git(tree, ["read-tree", tested])
     message = (
         f"fix: {finding.title[:64]}\n\n{outcome.summary or ''}\n\n"
         f"Whetstone finding {finding.id}. "

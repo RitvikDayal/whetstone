@@ -104,9 +104,10 @@ def _cwd_prefix(worktree: Path) -> str:
     """*worktree*'s path inside its repository, "" at the root or on failure."""
     completed = subprocess.run(
         ["git", "--no-optional-locks", "rev-parse", "--show-prefix"],
-        cwd=worktree, capture_output=True, text=True, timeout=_GIT_TIMEOUT, check=False,
+        cwd=worktree, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=_GIT_TIMEOUT, check=False,
     )
-    return completed.stdout.strip() if completed.returncode == 0 else ""
+    return completed.stdout.rstrip("\n") if completed.returncode == 0 else ""
 
 
 def _reproduction_text(reproduction: dict[str, Any]) -> str:
