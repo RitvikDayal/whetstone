@@ -91,7 +91,11 @@ def changed_files(worktree: Path) -> list[str]:
         status, path = record[:2], record[3:]
         paths.append(path)
         if "R" in status or "C" in status:
-            # Consume the origin. It is a bare path, not a record.
+            # Consume the origin. It is a bare path, not a record. A rename
+            # deleted it, so it changed too: leaving it out hid that deletion
+            # from the never_touch check and from verification's revert.
+            if "R" in status and index < len(records):
+                paths.append(records[index])
             index += 1
     return sorted(paths)
 

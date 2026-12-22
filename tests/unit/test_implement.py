@@ -245,10 +245,10 @@ def test_a_rename_reports_the_destination_and_not_a_corrupted_origin(tree):
     The first parser treated that origin as another record and sliced three
     characters off it, reporting a path no file has -- which would then be
     handed to the verifier to revert. Only untracked files were tested, so
-    nothing noticed.
+    nothing noticed. The origin is reported too: the rename deleted it.
     """
     subprocess.run(["git", "mv", "orders.py", "renamed.py"], cwd=tree, check=True)
-    assert changed_files(tree) == ["renamed.py"]
+    assert changed_files(tree) == ["orders.py", "renamed.py"]
 
 
 # --- refusals ---------------------------------------------------------------------

@@ -361,14 +361,15 @@ def fix_finding(
             outcome.verified = check.verified
             outcome.reasons += check.reasons
             _keep(repo, tree, finding, outcome, base, root, short, run_id, tested)
-            # A person may have decided something while the fix ran; theirs stands.
+            # A person may have decided something while the fix ran; theirs
+            # stands. updated_at, not state: needs_evidence can leave state as is.
             current = conn.execute(
-                "SELECT state FROM findings WHERE id = ?", (finding.id,)
+                "SELECT updated_at FROM findings WHERE id = ?", (finding.id,)
             ).fetchone()
             if (
                 outcome.verified
                 and current is not None
-                and current[0] == finding.state
+                and current[0] == finding.updated_at
                 and finding.state != "building"
                 and not finding.rule_id.startswith(REPORTED_RULE)
             ):

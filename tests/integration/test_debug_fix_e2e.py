@@ -397,3 +397,46 @@ def test_a_decision_made_while_the_fix_ran_is_not_overwritten(checkout, state):
         (after,) = list_findings(conn, state=None)
     assert outcome.verified
     assert after.state == Disposition.hand_off.resulting_state
+
+
+def test_a_needs_evidence_request_made_while_the_fix_ran_stands(checkout, state):
+    """needs_evidence on a queued finding leaves it queued, so a state check
+    alone would let the implement decision bury the person's request."""
+    from whetstone.queue.dispositions import Disposition
+    from whetstone.queue.dispositions import apply as apply_disposition
+
+    with contextlib.closing(connect(state)) as conn:
+        row = _reproduced(conn)
+
+        def ask(_work):
+            apply_disposition(conn, row.id, Disposition.needs_evidence, reason="unsure",
+                              now="2026-12-22T01:00:00+00:00")
+
+        with _stand_in_sandbox(ask):
+            outcome = fix_finding(conn, _cfg("img"), checkout, state, row, provider=_Model())
+        implements = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE disposition = 'implement'").fetchone()[0]
+    assert outcome.verified
+    assert implements == 0
+
+
+class _Renamer(_Model):
+    """Implements by moving the protected file away, touching nothing else."""
+
+    def run_stage(self, request):
+        if request.stage != "implement":
+            return super().run_stage(request)
+        subprocess.run(["git", "mv", "orders.py", "moved.py"], cwd=request.cwd, check=True)
+        return _ok({"changed_files": ["moved.py"], "summary": "moved",
+                    "regression_test": {"path": "moved.py", "test_name": "t"}, "notes": None},
+                   mutation="R moved.py")
+
+
+def test_renaming_a_protected_file_away_is_caught(checkout, state):
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox() as verified:
+        row = _reproduced(conn)
+        outcome = fix_finding(conn, _cfg("img", never_touch=["orders.py"]),
+                              checkout, state, row, provider=_Renamer())
+    assert verified == [], "a protected change must not even reach verification"
+    assert outcome.branch is None and outcome.patch is None
+    assert any("orders.py" in r and "protects" in r for r in outcome.reasons)
