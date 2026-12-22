@@ -149,7 +149,6 @@ def report_bug(
     """
     if not what.strip() or not where.strip():
         raise FixError("a report needs both what is wrong and where.")
-    options, test_command, image = _runtime(cfg)
     rule = _reported_rule(what)
     key = dedupe_key(LENS, rule, where.strip())
     if conn.execute(
@@ -159,6 +158,7 @@ def report_bug(
             "this exact report was rejected earlier, and a rejection is "
             "permanent. Nothing was spent."
         )
+    options, test_command, image = _runtime(cfg)
     run_id = f"debug-{uuid.uuid4().hex[:12]}"
     ctx = _context(project_root, root, options, run_id)
     budget = Budget(ceiling_usd=cfg.budget.ceiling.usd_per_run)

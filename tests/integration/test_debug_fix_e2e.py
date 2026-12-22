@@ -275,6 +275,10 @@ def test_two_different_bugs_in_one_file_are_two_findings(checkout, state):
 
 
 def test_a_rejected_report_is_refused_before_anything_is_spent(checkout, state):
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from whetstone import fixing
     from whetstone.queue.dispositions import Disposition
     from whetstone.queue.dispositions import apply as apply_disposition
 
@@ -283,10 +287,13 @@ def test_a_rejected_report_is_refused_before_anything_is_spent(checkout, state):
         row = _report(conn, checkout, state, "crashes on []")
         apply_disposition(conn, row.id, Disposition.reject, reason="not a bug",
                           now="2026-12-22T00:00:00+00:00")
-        with pytest.raises(FixError, match="rejected"):
+        # No sandbox, as on a Windows runner: the rejection must still be the reason given.
+        no_sandbox = mock.patch.object(fixing, "availability",
+                                       return_value=SimpleNamespace(reason="no sandbox."))
+        with no_sandbox, pytest.raises(FixError, match="rejected"):
             report_bug(conn, _cfg("img"), checkout, state, what="crashes on []",
                        where="orders.py", provider=model)
         (rejected,) = list_findings(conn, state=None)
-        with pytest.raises(FixError, match="rejected"):
+        with no_sandbox, pytest.raises(FixError, match="rejected"):
             fix_finding(conn, _cfg("img"), checkout, state, rejected, provider=model)
     assert model.stages == []
