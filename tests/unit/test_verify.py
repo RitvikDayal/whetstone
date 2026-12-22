@@ -252,7 +252,11 @@ def test_an_untracked_fix_file_is_restored_too(fixed_tree, sandbox_image):
 
 
 def _stub_runs(monkeypatch, codes):
-    """Sandbox runs answered from *codes*, in order; records each call's env."""
+    """Sandbox runs answered from *codes*, in order; records each call's env.
+
+    An entry `(code, message)` also writes the JUnit report pytest would: one
+    test, failing with *message*."""
+    import re
     from types import SimpleNamespace
 
     from whetstone import verify as module
@@ -261,7 +265,15 @@ def _stub_runs(monkeypatch, codes):
 
     def run(command, worktree, image, timeout, env=None):
         calls.append(env)
-        return SimpleNamespace(returncode=codes.pop(0), stdout="", stderr="")
+        code, message = codes.pop(0), None
+        if isinstance(code, tuple):
+            code, message = code
+        report = re.search(r"--junit-xml=(\S+)", command)
+        if report and message is not None:
+            (Path(worktree) / report[1]).write_text(
+                f'<testsuite><testcase name="t"><failure message="{message}"/>'
+                f"</testcase></testsuite>", encoding="utf-8")
+        return SimpleNamespace(returncode=code, stdout="", stderr="")
 
     monkeypatch.setattr(module, "availability", lambda image: None)
     monkeypatch.setattr(module, "run_sandboxed", run)
@@ -306,7 +318,7 @@ def test_replay_leaves_a_file_of_its_old_fixed_name_alone(tmp_path, monkeypatch)
     mine = tree / "test_whetstone_verify_repro.py"
     mine.write_text("# the project's own\n", encoding="utf-8")
     _stub_runs(monkeypatch, [0])
-    assert replay(tree, "def test_x(): pass\n", "pytest", "img") == 0
+    assert replay(tree, "def test_x(): pass\n", "pytest", "img")[0] == 0
     assert mine.read_text(encoding="utf-8") == "# the project's own\n"
     assert sorted(p.name for p in tree.iterdir()) == ["test_whetstone_verify_repro.py"]
 
@@ -362,3 +374,20 @@ def test_restoring_the_fix_refuses_a_parent_redirected_out_of_the_worktree(tmp_p
         (root / "pkg").rmdir()
         _symlink(root / "pkg", outside)
     assert list(outside.iterdir()) == []
+
+
+def test_a_reproduction_that_crashes_against_the_fix_is_not_evidence_of_it(tmp_path, monkeypatch):
+    """pytest exits 1 for an exception as well as an assertion. A fix that broke
+    what the reproduction calls makes it raise -- that is not the defect gone."""
+    _stub_runs(monkeypatch, [(1, "TypeError: average_price() takes 2 arguments"), 0, 1])
+    outcome = _verify(tmp_path, image="img")
+    assert outcome.reproduction_now_fails is False
+    assert not outcome.verified
+    assert any("WHETSTONE-REPRO" in r for r in outcome.reasons)
+
+
+def test_the_reproductions_own_assertion_is_evidence_of_a_fix(tmp_path, monkeypatch):
+    _stub_runs(monkeypatch, [(1, "Failed: WHETSTONE-REPRO: no ZeroDivisionError"), 0, 1])
+    outcome = _verify(tmp_path, image="img")
+    assert outcome.reproduction_now_fails is True
+    assert outcome.verified, outcome.reasons

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import WhetstoneError
+from .lenses.code_defects.reproduce import _bound_failure, _verdict_from
 from .sandbox import availability, run_sandboxed
 
 # Same ceiling reproduce.py uses for a container run.
@@ -136,21 +137,22 @@ def verify(
 
     # --- 1. the reproduction must stop passing --------------------------------
     if reproduction_artifact:
-        code = replay(worktree, reproduction_artifact, test_command, image)
-        # PASSED means the defect is still there. Only FAILED means the
-        # artifact ran and no longer shows it: a container failure or a
-        # collection error is no result at all, and reading it as "fixed"
-        # would verify a fix nobody observed.
-        outcome.reproduction_now_fails = code == _FAILED
+        code, seen, why = replay(worktree, reproduction_artifact, test_command, image)
+        # PASSED means the defect is still there. Only `absent` -- the single
+        # test failed on its own WHETSTONE-REPRO assertion, read from pytest's
+        # report -- means it ran and no longer shows it. A crash, a collection
+        # error or a container failure is no result, and a fix that merely
+        # broke what the reproduction calls must not read as one that fixed it.
+        outcome.reproduction_now_fails = seen == "absent"
         if code == _PASSED:
             outcome.reasons.append(
                 "the original reproduction still passes, so the defect is "
                 "still present whatever the fix claims to have changed."
             )
-        elif code != _FAILED:
+        elif seen != "absent":
             outcome.reasons.append(
-                f"the original reproduction did not run cleanly against the fix "
-                f"(exit {code}), so whether the defect is gone was not observed."
+                f"the original reproduction did not show the defect gone against "
+                f"the fix (exit {code}: {why}), so that was not observed."
             )
     else:
         outcome.reasons.append(
@@ -210,23 +212,36 @@ def verify(
     return outcome
 
 
-def replay(worktree: Path, content: str, test_command: str, image: str) -> int:
-    """Run a reproduction artifact in *worktree* and return pytest's exit code.
+def replay(
+    worktree: Path, content: str, test_command: str, image: str
+) -> tuple[int, str, str | None]:
+    """Run a reproduction artifact in *worktree*: (exit code, verdict, why).
 
-    0 means the defect is present. Shared by check 1 above and by `fixing`,
-    which runs it BEFORE implementing: a reproduction that does not pass at
-    the base commit would make check 1 pass whatever the fix does.
+    The verdict is reproduce.py's own reading of pytest's JUnit report:
+    `reproduced` (exit 0, the defect is present), `absent` (the one test failed
+    on its WHETSTONE-REPRO assertion), or `inconclusive`. Shared by check 1
+    above and by `fixing`, which runs it BEFORE implementing: a reproduction
+    that does not pass at the base commit would make check 1 pass whatever
+    the fix does.
     """
     # A fresh name, created exclusively: a fixed one could delete a tracked
     # file of that name, or follow a committed symlink out of the worktree.
-    artifact = worktree / f"test_whetstone_verify_repro_{uuid.uuid4().hex[:12]}.py"
+    stem = f"test_whetstone_verify_repro_{uuid.uuid4().hex[:12]}"
+    artifact = worktree / f"{stem}.py"
+    report = worktree / f"{stem}.xml"
     artifact.touch(exist_ok=False)
-    artifact.write_text(content, encoding="utf-8")
     try:
-        code, _ = _run(_select(test_command, artifact.name), worktree, image)
+        artifact.write_text(content, encoding="utf-8")
+        code, _ = _run(
+            f"{_select(test_command, artifact.name)} --junit-xml={report.name}",
+            worktree, image,
+        )
+        bound = _bound_failure(report)
     finally:
         artifact.unlink(missing_ok=True)
-    return code
+        report.unlink(missing_ok=True)
+    seen, why = _verdict_from(code, bound)
+    return code, seen, why
 
 
 class _Escaped(WhetstoneError):

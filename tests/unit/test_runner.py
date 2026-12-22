@@ -1556,7 +1556,7 @@ def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
 
     def started(run_id, at):
         conn.execute("INSERT INTO runs (id, tier, scope_mode, started_at, status) "
-                     "VALUES (?, 'deep', 'full', ?, 'done')", (run_id, at))
+                     "VALUES (?, 'deep', 'full', ?, 'complete')", (run_id, at))
 
     started("run-1", "2026-12-21T23:00:00+00:00")
     for subject, grade in [("a.py:1", "A"), ("c.py:1", "C"), ("d.py:1", "D"), ("n.py:1", "A")]:

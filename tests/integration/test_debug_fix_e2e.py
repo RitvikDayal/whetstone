@@ -163,7 +163,7 @@ def test_a_reported_bug_is_reproduced_fixed_verified_and_kept(checkout, state, s
     assert model.cwds[1] != checkout, "implement must write in a worktree"
 
     # Kept: a branch whose commit carries the fix, and a patch saying the same.
-    assert outcome.branch == f"whetstone/fix-{row.id[:8]}"
+    assert outcome.branch == f"whetstone/fix-{row.id}"
     assert "if not prices" in _git(checkout, "show", f"{outcome.branch}:orders.py")
     assert "if not prices" in Path(outcome.patch).read_text(encoding="utf-8")
     assert Path(outcome.patch).with_suffix(".json").is_file()
@@ -321,7 +321,7 @@ def _reproduced(conn) -> object:
 
 
 @contextlib.contextmanager
-def _stand_in_sandbox(during_verify=None):
+def _stand_in_sandbox(during_verify=None, during_replay=None):
     """Replay and verify answered without a container: everything around them
     (worktree, never_touch, keep, branch, the ledger) still runs for real."""
     from unittest import mock
@@ -331,14 +331,19 @@ def _stand_in_sandbox(during_verify=None):
 
     calls = []
 
-    def fake_verify(work, **_):
-        calls.append(work)
+    def fake_replay(work, *_):
+        if during_replay:
+            during_replay(work)
+        return 0, "reproduced", None
+
+    def fake_verify(work, **kwargs):
+        calls.append(kwargs["changed_files"])
         if during_verify:
             during_verify(work)
         return Verification(verified=True, executed=True, reasons=["verified (stand-in)."])
 
     with mock.patch.object(fixing, "availability", return_value=None), \
-         mock.patch.object(fixing, "replay", return_value=0), \
+         mock.patch.object(fixing, "replay", side_effect=fake_replay), \
          mock.patch.object(fixing, "verify", side_effect=fake_verify):
         yield calls
 
@@ -493,3 +498,50 @@ def test_a_project_that_resolves_outside_the_repair_tree_is_refused(checkout, st
             fix_finding(conn, _cfg("img"), checkout / "proj", state, row, provider=model)
     assert model.stages == []
     assert list(outside.iterdir()) == []
+
+
+def _nested(checkout: Path, name: str = "sub") -> Path:
+    """The project one directory below the repository root."""
+    (checkout / name).mkdir()
+    (checkout / name / "orders.py").write_text(_BUGGY, encoding="utf-8")
+    _git(checkout, "add", name)
+    _git(checkout, "commit", "-m", "nested", "--no-gpg-sign", "-q")
+    return checkout / name
+
+
+def test_a_nested_project_made_its_own_repository_is_refused(checkout, state):
+    """A nested project has no .git to mount read-only, so a sandboxed run can
+    create one; git there would then describe that repository, not ours."""
+    project = _nested(checkout)
+
+    def init(work):
+        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox(during_replay=init):
+        row = _reproduced(conn)
+        with pytest.raises(FixError, match="its own repository"):
+            fix_finding(conn, _cfg("img"), project, state, row, provider=model)
+    assert model.stages == [], "refused before the fix was paid for"
+
+
+def test_verification_paths_follow_a_project_linked_inside_the_repository(checkout, state):
+    """`proj` is a link to `actual` at HEAD: git names `actual/orders.py`, and
+    verification, working from the project, must get `orders.py`."""
+    import os
+
+    _nested(checkout, "actual")
+    _git(checkout, "config", "core.symlinks", "true")
+    try:
+        (checkout / "proj").symlink_to("actual", target_is_directory=True)
+    except OSError as exc:
+        if os.environ.get("CI"):
+            raise AssertionError(f"a symlink could not be created on CI: {exc}") from exc
+        pytest.skip(f"this machine cannot create symlinks: {exc}")
+    _git(checkout, "add", "proj")
+    _git(checkout, "commit", "-m", "link", "--no-gpg-sign", "-q")
+
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox() as verified:
+        row = _reproduced(conn)
+        fix_finding(conn, _cfg("img"), checkout / "proj", state, row, provider=_Model())
+    assert verified == [["orders.py", "test_regression.py"]]
