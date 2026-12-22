@@ -465,3 +465,31 @@ def test_a_file_the_tests_changed_is_neither_verified_nor_kept(checkout, state):
     assert not outcome.verified
     assert any("changed while" in r for r in outcome.reasons)
     assert "changed by a test" not in Path(outcome.patch).read_text(encoding="utf-8")
+
+
+def test_a_project_that_resolves_outside_the_repair_tree_is_refused(checkout, state, tmp_path):
+    """Live, `proj` is a directory; at HEAD it is a link out of the repository.
+    The repair tree is HEAD, so the replay would run somewhere else entirely."""
+    import os
+
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    _git(checkout, "config", "core.symlinks", "true")
+    try:
+        (checkout / "proj").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if os.environ.get("CI"):
+            raise AssertionError(f"a symlink could not be created on CI: {exc}") from exc
+        pytest.skip(f"this machine cannot create symlinks: {exc}")
+    _git(checkout, "add", "proj")
+    _git(checkout, "commit", "-m", "link", "--no-gpg-sign", "-q")
+    (checkout / "proj").unlink()
+    (checkout / "proj").mkdir()
+
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox():
+        row = _reproduced(conn)
+        with pytest.raises(FixError, match="resolves outside"):
+            fix_finding(conn, _cfg("img"), checkout / "proj", state, row, provider=model)
+    assert model.stages == []
+    assert list(outside.iterdir()) == []

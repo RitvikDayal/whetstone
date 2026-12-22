@@ -32,10 +32,12 @@ matters more here because the next step after verification is opening a PR.
 from __future__ import annotations
 
 import subprocess
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .errors import WhetstoneError
 from .sandbox import availability, run_sandboxed
 
 # Same ceiling reproduce.py uses for a container run.
@@ -180,8 +182,12 @@ def verify(
     # This is the check that this project has most often shipped without: a
     # regression test that passes against the unfixed code guards nothing, and
     # nothing about running it once can tell the difference.
-    with _reverted(worktree, changed_files, keep=path):
-        without_fix, _ = _run(command, worktree, image)
+    try:
+        with _reverted(worktree, changed_files, keep=path):
+            without_fix, _ = _run(command, worktree, image)
+    except _Escaped as exc:
+        outcome.reasons.append(str(exc))
+        return outcome
     outcome.regression_fails_without_the_fix = without_fix == _FAILED
     if not outcome.regression_fails_without_the_fix:
         outcome.reasons.append(
@@ -211,16 +217,31 @@ def replay(worktree: Path, content: str, test_command: str, image: str) -> int:
     which runs it BEFORE implementing: a reproduction that does not pass at
     the base commit would make check 1 pass whatever the fix does.
     """
-    artifact = worktree / "test_whetstone_verify_repro.py"
-    # A committed symlink at this name would carry the write out of the
-    # worktree. Unlinking removes the link, never its target.
-    artifact.unlink(missing_ok=True)
+    # A fresh name, created exclusively: a fixed one could delete a tracked
+    # file of that name, or follow a committed symlink out of the worktree.
+    artifact = worktree / f"test_whetstone_verify_repro_{uuid.uuid4().hex[:12]}.py"
+    artifact.touch(exist_ok=False)
     artifact.write_text(content, encoding="utf-8")
     try:
         code, _ = _run(_select(test_command, artifact.name), worktree, image)
     finally:
         artifact.unlink(missing_ok=True)
     return code
+
+
+class _Escaped(WhetstoneError):
+    """A path the host was about to write resolves outside the worktree."""
+
+
+def _inside(worktree: Path, path: Path) -> Path:
+    """*path*, refused if its directory resolves outside *worktree*. The tests
+    ran with the worktree mounted writable, so any parent may now be a link."""
+    if not path.parent.resolve().is_relative_to(worktree.resolve()):
+        raise _Escaped(
+            f"{path.parent} now resolves outside the worktree, so the fix was not "
+            "restored there and nothing was verified."
+        )
+    return path
 
 
 class _reverted:
@@ -239,7 +260,7 @@ class _reverted:
 
     def __enter__(self) -> None:
         for rel in self._targets:
-            path = self._worktree / rel
+            path = _inside(self._worktree, self._worktree / rel)
             self._saved[rel] = path.read_bytes() if path.is_file() else None
             # `git checkout -- <path>` restores a tracked file to HEAD; an
             # untracked one has no HEAD version, so it is removed instead.
@@ -256,11 +277,12 @@ class _reverted:
 
     def __exit__(self, *exc: object) -> None:
         for rel, content in self._saved.items():
-            path = self._worktree / rel
+            path = _inside(self._worktree, self._worktree / rel)
             if content is None:
                 path.unlink(missing_ok=True)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
+            _inside(self._worktree, path)
             # Reverting may have put HEAD's symlink here; writing through it
             # would land outside the worktree. Remove the link, never its target.
             if path.is_symlink():

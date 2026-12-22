@@ -181,7 +181,10 @@ _ALLOWED_WRITE_CALLS = {
         "model names the file"),
     ("verify.py", "artifact.write_text"): (1,
         "replays the reproduction artifact; same distinction as reproduce.py, "
-        "and the path is a fixed literal under the worktree"),
+        "and the path is a fresh literal-plus-uuid name under the worktree"),
+    ("verify.py", "artifact.touch"): (1,
+        "creates that artifact exclusively (O_EXCL), so the write that follows "
+        "can never land on an existing file or through a link"),
     ("verify.py", "path.write_bytes"): (1,
         "restores a file the verifier itself reverted, from bytes it read a "
         "moment earlier -- the path came from git status, not from a model, "

@@ -14,6 +14,7 @@ REASON where there is none. The Linux CI legs assert they must not skip.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -233,7 +234,7 @@ def test_the_worktree_is_left_as_it_was_found(fixed_tree, sandbox_image):
     _verify(fixed_tree, sandbox_image)
     assert (fixed_tree / "orders.py").read_text(encoding="utf-8") == before
     assert (fixed_tree / "test_regression.py").exists()
-    assert not (fixed_tree / "test_whetstone_verify_repro.py").exists()
+    assert not list(fixed_tree.glob("test_whetstone_verify_repro*.py"))
 
 
 @needs_docker
@@ -284,20 +285,30 @@ def test_verification_runs_write_no_bytecode(tmp_path, monkeypatch):
     assert calls and all(env == {"PYTHONDONTWRITEBYTECODE": "1"} for env in calls)
 
 
-def test_replay_does_not_write_through_a_committed_symlink(tmp_path, monkeypatch):
+def _symlink(link: Path, target: Path) -> None:
+    """A symlink, or a skip -- except on CI, where a skip would quietly drop
+    the coverage on that leg (the convention test_rendered_ui.py set)."""
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:
+        if os.environ.get("CI"):
+            raise AssertionError(f"a symlink could not be created on CI: {exc}") from exc
+        pytest.skip(f"this machine cannot create symlinks: {exc}")
+
+
+def test_replay_leaves_a_file_of_its_old_fixed_name_alone(tmp_path, monkeypatch):
+    """The artifact had one fixed name, so a project tracking that file lost it
+    to the preflight replay, and the deletion rode into the fix."""
     from whetstone.verify import replay
 
-    outside = tmp_path / "outside.txt"
-    outside.write_text("precious", encoding="utf-8")
     tree = tmp_path / "tree"
     tree.mkdir()
-    try:
-        (tree / "test_whetstone_verify_repro.py").symlink_to(outside)
-    except OSError:
-        pytest.skip("this machine cannot create symlinks")
+    mine = tree / "test_whetstone_verify_repro.py"
+    mine.write_text("# the project's own\n", encoding="utf-8")
     _stub_runs(monkeypatch, [0])
     assert replay(tree, "def test_x(): pass\n", "pytest", "img") == 0
-    assert outside.read_text(encoding="utf-8") == "precious"
+    assert mine.read_text(encoding="utf-8") == "# the project's own\n"
+    assert sorted(p.name for p in tree.iterdir()) == ["test_whetstone_verify_repro.py"]
 
 
 def test_restoring_the_fix_does_not_write_through_heads_symlink(tmp_path):
@@ -312,10 +323,8 @@ def test_restoring_the_fix_does_not_write_through_heads_symlink(tmp_path):
     _git(root, "init", "-b", "main", "-q")
     _git(root, "config", "user.email", "t@e.com")
     _git(root, "config", "user.name", "T")
-    try:
-        (root / "link.py").symlink_to(outside)
-    except OSError:
-        pytest.skip("this machine cannot create symlinks")
+    _git(root, "config", "core.symlinks", "true")
+    _symlink(root / "link.py", outside)
     _git(root, "add", ".")
     _git(root, "commit", "-m", "link", "--no-gpg-sign", "-q")
     (root / "link.py").unlink()
@@ -325,3 +334,31 @@ def test_restoring_the_fix_does_not_write_through_heads_symlink(tmp_path):
         assert (root / "link.py").is_symlink()
     assert outside.read_text(encoding="utf-8") == "precious\n"
     assert (root / "link.py").read_text(encoding="utf-8") == "fixed\n"
+
+
+def test_restoring_the_fix_refuses_a_parent_redirected_out_of_the_worktree(tmp_path):
+    """The tests ran with the worktree writable: a directory there may now be
+    a link out of it, and the host restore must not follow it."""
+    from whetstone.errors import WhetstoneError
+    from whetstone.verify import _reverted
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "tree"
+    (root / "pkg").mkdir(parents=True)
+    _git(root, "init", "-b", "main", "-q")
+    _git(root, "config", "user.email", "t@e.com")
+    _git(root, "config", "user.name", "T")
+    (root / "pkg" / "a.py").write_text("buggy\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "pkg", "--no-gpg-sign", "-q")
+    (root / "pkg" / "a.py").write_text("fixed\n", encoding="utf-8")
+
+    with (
+        pytest.raises(WhetstoneError, match="outside the worktree"),
+        _reverted(root, ["pkg/a.py"], keep="test_x.py"),
+    ):
+        (root / "pkg" / "a.py").unlink()
+        (root / "pkg").rmdir()
+        _symlink(root / "pkg", outside)
+    assert list(outside.iterdir()) == []

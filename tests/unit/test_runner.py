@@ -1553,6 +1553,12 @@ def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
 
     conn = connect(tmp_path)
     now = "2026-12-22T00:00:00+00:00"
+
+    def started(run_id, at):
+        conn.execute("INSERT INTO runs (id, tier, scope_mode, started_at, status) "
+                     "VALUES (?, 'deep', 'full', ?, 'done')", (run_id, at))
+
+    started("run-1", "2026-12-21T23:00:00+00:00")
     for subject, grade in [("a.py:1", "A"), ("c.py:1", "C"), ("d.py:1", "D"), ("n.py:1", "A")]:
         upsert(conn, Candidate(
             lens="code-defects", rule_id="defect", subject=subject, title="t",
@@ -1568,8 +1574,9 @@ def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
     assert sorted(keys[k] for k in known) == ["a.py:1", "d.py:1"]
     assert known_findings(conn, "rendered-ui") == {}
 
-    # Answered: a later run re-graded it, so the request no longer reopens it.
+    # Answered: a run that started after the request re-graded it.
     (n,) = [f for f in list_findings(conn, state=None) if f.subject == "n.py:1"]
+    started("run-2", "2026-12-22T12:00:00+00:00")
     upsert(conn, Candidate(
         lens="code-defects", rule_id="defect", subject="n.py:1", title="t",
         detail="d", severity=Severity.high,
@@ -1583,5 +1590,16 @@ def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
                       now="2026-12-24T00:00:00+00:00")
     (n,) = [f for f in list_findings(conn, state=None) if f.subject == "n.py:1"]
     assert n.state == "stalled"
+    assert n.dedupe_key not in known_findings(conn, "code-defects")
+
+    # Not answered by a grade stored after the request from a run that
+    # started before it: that run never saw the request.
+    started("run-3", "2026-12-23T23:00:00+00:00")
+    upsert(conn, Candidate(
+        lens="code-defects", rule_id="defect", subject="n.py:1", title="t",
+        detail="d", severity=Severity.high,
+        evidence=Evidence(EvidenceKind.critique, "s", {}),
+        grade=Grade("A"), grade_reason="r",
+    ), "run-3", "2026-12-25T00:00:00+00:00")
     assert n.dedupe_key not in known_findings(conn, "code-defects")
     conn.close()

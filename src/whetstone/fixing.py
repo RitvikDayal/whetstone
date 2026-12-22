@@ -308,6 +308,11 @@ def fix_finding(
     try:
         with worktree(repo, base, run_id=run_id) as tree:
             work = tree / relative
+            if not work.resolve().is_relative_to(tree.resolve()):
+                raise FixError(
+                    f"{relative} resolves outside the repository at HEAD {base[:8]}, "
+                    "so there is nothing isolated to fix in. Nothing was spent."
+                )
             # THE BASE MUST STILL SHOW THE BUG. Verification reads "the
             # reproduction now fails" as fixed; if it already fails here (the
             # bug lives in uncommitted changes, or a later commit removed it),

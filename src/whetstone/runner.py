@@ -185,8 +185,9 @@ def known_findings(conn: sqlite3.Connection, lens: str) -> dict[str, str]:
     Left OUT, so they are checked again: a queued finding graded C (never
     reproduced -- Docker may have been down) and one a person sent back with
     `needs_evidence`, whose whole meaning is "look again". That request is
-    answered by the next re-grade, which moves `updated_at` past it; a
-    request still newer than the row is unanswered, in any state.
+    answered only by a grade from a run that STARTED after it: `updated_at`
+    also moves on storage and on later decisions, neither of which saw it.
+    Unanswered, it reopens the finding in any state.
     """
     return dict(
         conn.execute(
@@ -195,7 +196,8 @@ def known_findings(conn: sqlite3.Connection, lens: str) -> dict[str, str]:
             "AND NOT EXISTS (SELECT 1 FROM decisions d "
             "WHERE d.finding_id = findings.id "
             "AND d.disposition = 'needs_evidence' "
-            "AND d.decided_at >= findings.updated_at)",
+            "AND d.decided_at >= COALESCE((SELECT started_at FROM runs "
+            "WHERE runs.id = findings.last_seen_run), ''))",
             (lens,),
         ).fetchall()
     )
