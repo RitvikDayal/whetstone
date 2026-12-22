@@ -483,11 +483,21 @@ def test_a_missing_confirmed_field_is_not_a_confirmation(ctx):
         "feature flag",
         "already fixed",
         "duplicates",
-        "too small",
     ],
 )
 def test_the_prompt_names_the_ways_a_finding_turns_out_to_be_nothing(reason):
     assert reason in load_prompt("falsify")
+
+
+def test_materiality_is_a_severity_not_a_kill_reason():
+    """#33: every flap measured was over "real, but too small to matter", which
+    has no ground truth. The prompt must route it to severity_adjustment and
+    must not offer it as a way to kill a finding."""
+    prompt = load_prompt("falsify")
+    kill_list = prompt.split("## Ways a finding like this turns out to be nothing")[1]
+    kill_list = kill_list.split("##")[0]
+    assert "too small" not in kill_list
+    assert "confirm it" in prompt and "severity_adjustment" in prompt
 
 
 def test_the_kill_reasons_are_not_an_enum_in_the_schema():

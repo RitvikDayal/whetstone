@@ -1537,3 +1537,34 @@ def test_a_pack_without_configure_still_runs(tmp_path, monkeypatch):
         conn, _cfg(stub={}), tmp_path, tmp_path, tier="quick", changed_only=False
     )
     assert result.new == 1
+
+
+def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
+    """The baseline skips paying for findings already judged, and must not trap
+    the two that ask to be judged again: C (never reproduced) and a finding a
+    person sent back with needs_evidence."""
+    from whetstone.grade import Grade
+    from whetstone.lenses.base import Candidate, Evidence, EvidenceKind, Severity
+    from whetstone.queue.dispositions import Disposition
+    from whetstone.queue.dispositions import apply as apply_disposition
+    from whetstone.runner import known_findings
+    from whetstone.store.db import connect
+    from whetstone.store.findings import list_findings, upsert
+
+    conn = connect(tmp_path)
+    now = "2026-12-22T00:00:00+00:00"
+    for subject, grade in [("a.py:1", "A"), ("c.py:1", "C"), ("d.py:1", "D"), ("n.py:1", "A")]:
+        upsert(conn, Candidate(
+            lens="code-defects", rule_id="defect", subject=subject, title="t",
+            detail="d", severity=Severity.high,
+            evidence=Evidence(EvidenceKind.critique, "s", {}),
+            grade=Grade(grade), grade_reason="r",
+        ), "run-1", now)
+    ids = {f.subject: f.id for f in list_findings(conn, state=None)}
+    apply_disposition(conn, ids["n.py:1"], Disposition.needs_evidence, reason="look again", now=now)
+
+    known = known_findings(conn, "code-defects")
+    keys = {f.dedupe_key: f.subject for f in list_findings(conn, state=None)}
+    assert sorted(keys[k] for k in known) == ["a.py:1", "d.py:1"]
+    assert known_findings(conn, "rendered-ui") == {}
+    conn.close()

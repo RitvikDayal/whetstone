@@ -495,14 +495,128 @@ def decide(
     )
 
 
+def _print_fix(outcome) -> None:
+    for reason in outcome.reasons:
+        console.print(f"  - {_printable(reason)}", markup=False)
+    console.print(f"Spent ${outcome.cost_usd:.4f}.")
+    if outcome.verified:
+        console.print(
+            f"[green]Fix verified.[/green] Branch {escape(outcome.branch)}, "
+            f"patch {escape(str(outcome.patch))}\nNothing was published: "
+            f"pushing the branch and opening a pull request is yours to do."
+        )
+    elif outcome.implemented:
+        console.print(
+            f"[yellow]A fix was written and NOT verified.[/yellow] Read it, "
+            f"do not ship it: {escape(str(outcome.patch))}"
+        )
+    else:
+        console.print("[yellow]No fix was written.[/yellow]")
+
+
+@app.command()
+def debug(
+    what: str = typer.Argument(..., help="What is wrong, in your words."),
+    where: str = typer.Option(..., "--where", help="File, or file:line, where it happens."),
+    scenario: str = typer.Option(None, "--scenario", help="How to trigger it, if known."),
+    fix: bool = typer.Option(False, "--fix", help="Also write and verify a fix if it reproduces."),
+    path: Path = _PathOption,
+) -> None:
+    """Reproduce a bug you already know about, then optionally fix it.
+
+    The controller executes the reproduction in the sandbox; the finding is
+    graded A only if the bug actually happened. Exits 0 only when it did (and,
+    with --fix, only when the fix verified).
+    """
+    from .fixing import fix_finding, report_bug
+
+    try:
+        cfg, project_root, root = _load(path.resolve())
+        with run_lock(root), contextlib.closing(connect(root)) as conn:
+            row, skips = report_bug(
+                conn, cfg, project_root, root, what=what, where=where, scenario=scenario
+            )
+            for skip in skips:
+                console.print(f"  - {_printable(skip)}", markup=False)
+            console.print(
+                f"{row.id[:_ID_PREFIX]}  {_grade_cell(row.grade)}  "
+                f"{escape(_printable(row.subject))}  {escape(_printable(row.grade_reason or ''))}"
+            )
+            if row.grade != str(Grade.A):
+                raise typer.Exit(code=1)
+            if fix:
+                outcome = fix_finding(conn, cfg, project_root, root, row)
+                _print_fix(outcome)
+                if not outcome.verified:
+                    raise typer.Exit(code=1)
+    except WhetstoneError as exc:
+        console.print(f"[red]{escape(_printable(str(exc)))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command(name="fix")
+def fix_command(
+    finding_id: str = _FindingIdArgument,
+    path: Path = _PathOption,
+) -> None:
+    """Write a fix for a finding in an isolated worktree and verify it.
+
+    Verified means the finding's own reproduction stops passing and a new
+    regression test fails without the fix and passes with it. A verified fix
+    is kept as a local branch and a patch; nothing is pushed. Exits 0 only
+    when the fix verified.
+    """
+    from .fixing import fix_finding
+
+    try:
+        cfg, project_root, root = _load(path.resolve())
+        with run_lock(root), contextlib.closing(connect(root)) as conn:
+            resolved = _resolve_finding_id(conn, finding_id)
+            (row,) = [f for f in list_findings(conn, state=None) if f.id == resolved]
+            console.print(
+                f"fixing [bold]{escape(_printable(row.subject))}[/bold] - "
+                f"{escape(_printable(row.title[:70]))}"
+            )
+            outcome = fix_finding(conn, cfg, project_root, root, row)
+    except WhetstoneError as exc:
+        console.print(f"[red]{escape(_printable(str(exc)))}[/red]")
+        raise typer.Exit(code=1) from exc
+    _print_fix(outcome)
+    if not outcome.verified:
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def report(
     path: Path = _PathOption,
     out: Path = _OutOption,
+    fmt: str = typer.Option(
+        "html", "--format", help="html, or sarif for code-scanning upload."
+    ),
 ) -> None:
-    """Write a self-contained HTML report."""
+    """Write a self-contained HTML report, or SARIF 2.1.0 with --format sarif."""
+    if fmt not in ("html", "sarif"):
+        console.print(f"[red]--format must be html or sarif, not {escape(fmt)!r}.[/red]")
+        raise typer.Exit(code=1)
     try:
         cfg, project_root, root = _load(path.resolve())
+        if fmt == "sarif":
+            from .report.sarif import render_sarif
+
+            if out == _OutOption.default:
+                out = Path("whetstone.sarif")
+            with contextlib.closing(connect(root)) as conn:
+                rows = findings_view(conn)
+            written = write_report(
+                _report_target(project_root, out),
+                render_sarif(rows, project_root=project_root),
+                project_root=project_root,
+            )
+            console.print(
+                f"[green]Wrote[/green] {escape(_printable(str(written)))}",
+                soft_wrap=True,
+            )
+            return
         with contextlib.closing(connect(root)) as conn:
             # The read model, same as `findings` -- see render_report's
             # docstring for why this report is no longer allowed its own

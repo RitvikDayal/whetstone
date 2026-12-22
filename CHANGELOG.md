@@ -3,6 +3,29 @@
 Notable changes, newest first. Versions follow [semantic versioning](https://semver.org),
 and everything below 1.0 may break without a major bump.
 
+## Unreleased
+
+### Added
+
+- **`whetstone debug "<what>" --where <file[:line]>`.** A bug you already know
+  about goes straight to a controller-executed reproduction, skipping the hunt.
+  Graded A only if the bug happened. `--fix` chains into a fix.
+- **`whetstone fix <id>`.** The writer M1b-2 built is reachable at last: a fix
+  is written in a throwaway worktree, verified by replaying the finding's own
+  evidence, and kept as a local branch plus a patch. Nothing is pushed, and the
+  checkout is never written to. Every precondition is checked before the first
+  model call.
+- **`whetstone report --format sarif`.** SARIF 2.1.0 for code-scanning upload.
+  Killed and rejected findings are left out.
+
+### Changed
+
+- **A candidate already in the queue stops after the hunt.** Re-reproducing and
+  re-falsifying known findings was measured at 72% of one run's spend (#59a).
+- **The falsifier may no longer kill a finding for being too small.** The
+  measured flap in #33 was entirely about that judgement. A real but minor
+  defect is now confirmed with a lowered `severity_adjustment`.
+
 ## 0.1.1
 
 The first version that reaches PyPI. Identical to 0.1.0 in every line of

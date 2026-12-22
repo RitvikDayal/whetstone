@@ -24,9 +24,11 @@ limitations before you rely on a grade.
 
 ## Install
 
-**Not on PyPI yet.** `pyproject.toml` declares the distribution name
-`whetstone-cli` and `release.yml` is wired for Trusted Publishing, but nothing
-has been published and the name is not claimed. Install from a checkout:
+```bash
+pip install whetstone-cli          # or: uv tool install whetstone-cli
+```
+
+From a checkout, for development:
 
 ```bash
 git clone https://github.com/RitvikDayal/whetstone
@@ -60,7 +62,7 @@ A release wheel carries that bundle already; a checkout does not.
 
 ## Commands
 
-All eight are real.
+All ten are real.
 
 ```bash
 whetstone init      # interactive setup; verifies every answer by running it
@@ -68,7 +70,9 @@ whetstone doctor    # re-verifies the config against reality
 whetstone run       # find issues
 whetstone findings  # list what it found
 whetstone decide    # accept, reject, defer, hand off - the decision survives re-runs
-whetstone report    # write a shareable HTML report
+whetstone debug     # reproduce a bug you already know about, and optionally fix it
+whetstone fix       # write a fix for a finding, verify it, keep it as a branch
+whetstone report    # write a shareable HTML report, or SARIF with --format sarif
 whetstone ui        # the same queue, in a browser  (needs the `ui` extra)
 whetstone version   # print the installed version
 ```
@@ -185,7 +189,46 @@ hunter's hypothesis, and is told to kill the finding. The grade comes from what
 the controller observed, never from the model's confidence in itself — which is
 recorded and then deliberately never read.
 
-It costs real money and is off at `tier: quick`.
+It costs real money and is off at `tier: quick`. A candidate already in the
+queue, in any state, stops after the hunt: it is named in the run output and
+not reproduced or falsified again, which is where most of a repeat run's money
+used to go.
+
+## Debugging and fixing
+
+When you already know something is wrong, skip the hunt:
+
+```bash
+whetstone debug "average_price crashes on an empty list" --where orders.py:12 --fix
+```
+
+The controller asks for a pytest reproduction of what you described and runs it
+in the sandbox. The finding is graded A only if the bug actually happened. A
+report you filed is not sent to the falsifier: deciding whether it deserves
+attention is what you did by filing it.
+
+`--fix`, or `whetstone fix <id>` for any reproduced finding in the queue, writes
+the smallest fix in a throwaway git worktree and verifies it by replaying the
+evidence: the original reproduction must stop passing, and the new regression
+test must fail with the fix reverted and pass with it. A verified fix is kept as
+a local branch `whetstone/fix-<id>` and a patch under the state directory. Your
+checkout is never written to, and nothing is pushed.
+
+Both commands check everything they need (a test command, a sandbox, an
+executed reproduction to replay) before the first model call, and refuse
+without spending anything when one is missing. Both exit 0 only on success,
+so they script cleanly.
+
+## SARIF
+
+```bash
+whetstone report --format sarif     # writes whetstone.sarif
+```
+
+Upload it with `github/codeql-action/upload-sarif` and findings appear as PR
+annotations and in the Security tab. Findings the falsifier killed and findings
+you rejected are left out; the dedupe key rides along as a fingerprint so the
+same finding is tracked across runs.
 
 ## The rendered-ui lens
 
@@ -233,6 +276,12 @@ Stated here rather than discovered later.
   all. Tracked in
   [#33](https://github.com/RitvikDayal/whetstone/issues/33), which now carries
   the root-cause analysis and the measurement that has to come before a fix.
+
+  Every one of those nine runs cited the same facts; they disagreed only on
+  whether a real but minor defect was worth anyone's attention. That judgement
+  is no longer a reason the falsifier may give for killing a finding. It now
+  confirms a real defect and lowers its severity instead. Whether that makes
+  the verdict reproducible has not been re-measured yet.
 - **Reads are not sandboxed.** The container bounds the reproduction, not the
   analysis stages, and the target repository's own `CLAUDE.md` is discovered into
   every stage. Point it at code you trust.

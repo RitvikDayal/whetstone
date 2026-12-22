@@ -164,6 +164,10 @@ _ALLOWED_WRITE_CALLS = {
         "before it reaches the filename, because M5 opens the lens registry to "
         "third parties and a name carrying a separator would write outside the "
         "costs directory"),
+    ("fixing.py", "target.write_text"): (1,
+        "a fix's patch and outcome record under state_root/fixes, named from "
+        "the store-generated finding id. Never inside the checkout: the fix "
+        "itself is written only in a worktree, by the implement stage"),
     ("runlock.py", "open"): (1,
         "the run lock. It is opened to be LOCKED, not to be written -- nothing "
         "is ever written to it and a test pins it at zero bytes. Deliberately "

@@ -29,7 +29,15 @@ Consider each, and any others you can reach:
 - a feature flag or a setting rules it out
 - it is already fixed elsewhere and this is a stale copy
 - it duplicates a known finding
-- it is real and too small to be worth anyone's attention
+
+## Size is not a reason to kill it
+
+Whether a real defect is worth fixing is the owner's call, not yours. If the
+behaviour is a genuine defect but minor -- no callers yet, an edge case, a
+helper nobody reaches -- **confirm it** and say how small it is through
+`severity_adjustment` (`low` or `info`). Refute only when one of the reasons
+above shows it is not a defect at all. "Real, but too small to matter" is a
+confirmation with a low severity, never a refutation.
 
 ## What you must return
 
@@ -47,3 +55,6 @@ hold.
 
 `remaining_uncertainty` — what you still do not know. An empty list is fine and
 is a real answer. Do not manufacture doubts.
+
+`severity_adjustment` — a revised severity if your attempt changed what the
+defect is worth, or null. This is where "real but small" goes.

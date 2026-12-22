@@ -131,12 +131,7 @@ def verify(
 
     # --- 1. the reproduction must stop passing --------------------------------
     if reproduction_artifact:
-        artifact = worktree / "test_whetstone_verify_repro.py"
-        artifact.write_text(reproduction_artifact, encoding="utf-8")
-        try:
-            code, _ = _run(_select(test_command, artifact.name), worktree, image)
-        finally:
-            artifact.unlink(missing_ok=True)
+        code = replay(worktree, reproduction_artifact, test_command, image)
         # PASSED means the defect is still reproducible, which means it is
         # still there. Anything else means the artifact no longer demonstrates
         # it -- which is what a fix looks like from this direction.
@@ -200,6 +195,22 @@ def verify(
     return outcome
 
 
+def replay(worktree: Path, content: str, test_command: str, image: str) -> int:
+    """Run a reproduction artifact in *worktree* and return pytest's exit code.
+
+    0 means the defect is present. Shared by check 1 above and by `fixing`,
+    which runs it BEFORE implementing: a reproduction that does not pass at
+    the base commit would make check 1 pass whatever the fix does.
+    """
+    artifact = worktree / "test_whetstone_verify_repro.py"
+    artifact.write_text(content, encoding="utf-8")
+    try:
+        code, _ = _run(_select(test_command, artifact.name), worktree, image)
+    finally:
+        artifact.unlink(missing_ok=True)
+    return code
+
+
 class _reverted:
     """Put the worktree back to HEAD for the duration, except *keep*.
 
@@ -241,4 +252,4 @@ class _reverted:
             path.write_bytes(content)
 
 
-__all__ = ["Verification", "verify"]
+__all__ = ["Verification", "replay", "verify"]

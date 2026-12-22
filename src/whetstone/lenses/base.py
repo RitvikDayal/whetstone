@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -440,8 +440,14 @@ class Candidate:
         in a cross-platform project down the middle. `subject` itself is left
         exactly as the lens gave it, for display.
         """
-        raw = json.dumps([self.lens, self.rule_id, self.subject.replace("\\", "/")])
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        return dedupe_key(self.lens, self.rule_id, self.subject)
+
+
+def dedupe_key(lens: str, rule_id: str, subject: str) -> str:
+    """`Candidate.dedupe_key` without a Candidate, so a lens can ask the ledger
+    about a candidate before paying to grade it. See the property for why."""
+    raw = json.dumps([lens, rule_id, subject.replace("\\", "/")])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -484,6 +490,9 @@ class RunContext:
     tier: str
     lens_options: dict[str, Any]
     run_id: str
+    # dedupe_key -> state for this lens's findings already in the store. The
+    # ledger as a baseline: a lens skips the paid stages for anything here.
+    known: Mapping[str, str] = field(default_factory=dict)
     # Private, with `skip()` as the only writer and `skips` a read-only view.
     #
     # This was a plain public list, so a lens could clear its own trail

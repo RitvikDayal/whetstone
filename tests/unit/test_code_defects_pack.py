@@ -791,3 +791,48 @@ def test_a_budget_object_is_not_kept_on_the_pack(ctx, monkeypatch):
     _run(pack, ctx)
 
     assert not any(isinstance(value, Budget) for value in vars(pack).values())
+
+
+# --- the ledger as a baseline (#59 a) ------------------------------------------
+
+
+def test_a_candidate_already_in_the_store_costs_nothing_past_the_hunt(ctx):
+    """Reproducing and falsifying a finding the store already holds was 72% of
+    one measured run's spend. Known candidates stop at the hunt, by name."""
+    from whetstone.lenses.base import dedupe_key
+
+    ctx.known = {dedupe_key("code-defects", "defect", "app.py:12"): "rejected"}
+    provider = _provider(
+        findings=[
+            _finding(subject="app.py:12", title="already decided"),
+            _finding(subject="other.py:12", title="new one"),
+        ]
+    )
+    found = _run(_pack(provider), ctx)
+
+    assert [c.subject for c in found] == ["other.py:12"]
+    assert provider.stages().count("reproduce") == 1
+    assert provider.stages().count("falsify") == 1
+    assert any("app.py:12 (rejected)" in s and "needs_evidence" in s for s in ctx.skips)
+
+
+def test_the_baseline_key_is_the_one_the_store_holds(ctx):
+    """The skip is only as good as the key: computed here, it must equal what
+    `Candidate.dedupe_key` stores, or nothing would ever match."""
+    from whetstone.lenses.base import dedupe_key
+
+    (found,) = _run(_pack(_provider()), ctx)
+    assert found.dedupe_key == dedupe_key("code-defects", "defect", found.subject)
+
+
+def test_two_angles_reporting_one_subject_pay_for_it_once(ctx):
+    """The store keeps one row per subject, so reproducing and falsifying the
+    second report bought nothing -- the 72% of M1a's run-1 spend."""
+    provider = _provider(
+        findings=[_finding(title="first wording"), _finding(title="second wording")]
+    )
+    found = _run(_pack(provider), ctx)
+
+    assert len(found) == 1
+    assert provider.stages().count("reproduce") == 1
+    assert any("found twice this run" in s for s in ctx.skips)

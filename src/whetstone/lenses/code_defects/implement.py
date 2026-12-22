@@ -96,6 +96,15 @@ def changed_files(worktree: Path) -> list[str]:
     return sorted(paths)
 
 
+def _cwd_prefix(worktree: Path) -> str:
+    """*worktree*'s path inside its repository, "" at the root or on failure."""
+    completed = subprocess.run(
+        ["git", "--no-optional-locks", "rev-parse", "--show-prefix"],
+        cwd=worktree, capture_output=True, text=True, timeout=_GIT_TIMEOUT, check=False,
+    )
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
 def _reproduction_text(reproduction: dict[str, Any]) -> str:
     """What the controller established, in words, not the model's claim.
 
@@ -251,8 +260,12 @@ def implement(
     # trust. Both are kept so the disagreement is visible rather than resolved
     # silently in the model's favour.
     outcome["changed_files"] = changed_files(worktree)
+    # The model names paths from its cwd; git names them from the repository
+    # root. In a project below the root those differ by the cwd's prefix, and
+    # without it every claim reads as a file it "did not report".
+    prefix = _cwd_prefix(worktree)
     outcome["claimed_files"] = sorted(
-        str(p) for p in result.data.get("changed_files") or []
+        prefix + str(p).replace("\\", "/") for p in result.data.get("changed_files") or []
     )
     unclaimed = set(outcome["changed_files"]) - set(outcome["claimed_files"])
     if unclaimed:

@@ -179,6 +179,24 @@ def _rendered(exc: BaseException) -> str:
     return text.strip() or "no message"
 
 
+def known_findings(conn: sqlite3.Connection, lens: str) -> dict[str, str]:
+    """dedupe_key -> state for findings a lens need not pay to judge again.
+
+    Left OUT, so they are checked again: a queued finding graded C (never
+    reproduced -- Docker may have been down) and one a person sent back with
+    `needs_evidence`, whose whole meaning is "look again".
+    """
+    return dict(
+        conn.execute(
+            "SELECT dedupe_key, state FROM findings WHERE lens = ? "
+            "AND NOT (state = 'queued' AND (grade IS NULL OR grade = 'C' OR "
+            "id IN (SELECT finding_id FROM decisions "
+            "WHERE disposition = 'needs_evidence')))",
+            (lens,),
+        ).fetchall()
+    )
+
+
 def _lens_runtime(cfg: WhetstoneConfig) -> LensRuntime:
     """The narrowed record `configure()` receives instead of the whole config.
 
@@ -532,6 +550,7 @@ def execute_run(
                 tier=tier,
                 lens_options=lens_cfg.model_dump(exclude_none=True),
                 run_id=run_id,
+                known=known_findings(conn, name),
             )
             # `severity_floor` was validated by config and read by nothing, so
             # a configured floor silently did nothing at all. Applied here

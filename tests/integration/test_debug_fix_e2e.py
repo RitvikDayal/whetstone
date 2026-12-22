@@ -1,0 +1,292 @@
+"""`whetstone debug` and `whetstone fix`: a reported bug, reproduced, fixed,
+verified, and kept -- with the user's checkout untouched.
+
+The MODEL is faked and nothing else is: the reproduction really runs in a
+container, the fix is really written into a real worktree, verification really
+replays the evidence, and the branch and patch are real git objects. The fake
+writes into whatever `cwd` the stage was given, so if the implement stage were
+ever pointed at the checkout instead of a worktree, the checkout assertions
+below would catch it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from conftest import needs_docker
+from whetstone.config.model import (
+    CommandsConfig,
+    EnvironmentConfig,
+    LensConfig,
+    ProjectConfig,
+    WhetstoneConfig,
+)
+from whetstone.fixing import FixError, fix_finding, report_bug
+from whetstone.lenses.base import Candidate, Evidence, EvidenceKind, Severity
+from whetstone.provider.base import StageResult, Usage
+from whetstone.store.db import connect
+from whetstone.store.findings import list_findings, upsert
+
+_BUGGY = "def average_price(prices):\n    return sum(prices) / len(prices)\n"
+_FIX = (
+    "def average_price(prices):\n"
+    "    if not prices:\n"
+    "        return 0.0\n"
+    "    return sum(prices) / len(prices)\n"
+)
+_NOT_A_FIX = "def average_price(prices):\n    return sum(prices) / len(prices) + 0\n"
+_REGRESSION = (
+    "from orders import average_price\n\n"
+    "def test_empty_is_zero():\n"
+    "    assert average_price([]) == 0.0\n"
+)
+_REPRO = (
+    "import pytest\n"
+    "from orders import average_price\n\n"
+    "def test_reproduces():\n"
+    "    try:\n"
+    "        average_price([])\n"
+    "    except ZeroDivisionError:\n"
+    "        return\n"
+    "    pytest.fail('WHETSTONE-REPRO: no ZeroDivisionError')\n"
+)
+
+
+def _ok(data: dict, mutation: str | None = None) -> StageResult:
+    return StageResult(
+        ok=True, data=data, raw="{}", usage=Usage(cost_usd=0.05, input_tokens=10),
+        error=None, turns=2, denials=(), mutation=mutation,
+    )
+
+
+class _Model:
+    """Reproduces by returning the artifact; implements by writing into the
+    stage's own cwd. Records every stage asked for."""
+
+    name = "fake"
+
+    def __init__(self, fix: str = _FIX) -> None:
+        self._fix = fix
+        self.stages: list[str] = []
+        self.cwds: list[Path] = []
+
+    def run_stage(self, request):
+        self.stages.append(request.stage)
+        self.cwds.append(Path(request.cwd))
+        if request.stage == "reproduce":
+            return _ok({
+                "reproduced": True, "steps": ["average_price([])"],
+                "expected": "0.0", "actual": "ZeroDivisionError",
+                "artifact": {"kind": "pytest", "content": _REPRO},
+            })
+        assert request.stage == "implement", request.stage
+        cwd = Path(request.cwd)
+        (cwd / "orders.py").write_text(self._fix, encoding="utf-8")
+        (cwd / "test_regression.py").write_text(_REGRESSION, encoding="utf-8")
+        return _ok(
+            {
+                "changed_files": ["orders.py", "test_regression.py"],
+                "summary": "Return 0.0 for an empty list.",
+                "regression_test": {"path": "test_regression.py",
+                                    "test_name": "test_empty_is_zero"},
+                "notes": None,
+            },
+            mutation="M orders.py",
+        )
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    root = tmp_path / "checkout"
+    root.mkdir()
+    _git(root, "init", "-b", "main", "-q")
+    _git(root, "config", "user.email", "t@e.com")
+    _git(root, "config", "user.name", "T")
+    (root / "orders.py").write_text(_BUGGY, encoding="utf-8")
+    (root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "buggy", "--no-gpg-sign", "-q")
+    return root
+
+
+def _cfg(image: str | None, test: str | None = "python -m pytest -q") -> WhetstoneConfig:
+    options = {"sandbox_image": image} if image else {}
+    return WhetstoneConfig(
+        project=ProjectConfig(name="t"),
+        environment=EnvironmentConfig(commands=CommandsConfig(test=test)),
+        lenses={"code-defects": LensConfig(options=options)},
+    )
+
+
+@pytest.fixture
+def state(tmp_path: Path) -> Path:
+    root = tmp_path / "state"
+    root.mkdir()
+    return root
+
+
+@needs_docker
+def test_a_reported_bug_is_reproduced_fixed_verified_and_kept(checkout, state, sandbox_image):
+    cfg = _cfg(sandbox_image)
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn:
+        row, skips = report_bug(
+            conn, cfg, checkout, state,
+            what="average_price crashes on an empty list",
+            where="orders.py:2", provider=model,
+        )
+        assert row.grade == "A", (row.grade_reason, skips)
+        assert row.rule_id.startswith("reported-")
+
+        outcome = fix_finding(conn, cfg, checkout, state, row, provider=model)
+        assert outcome.verified, outcome.reasons
+        # A person's own report is not evidence the HUNT was right, so fixing
+        # it must not feed code-defects' acceptance rate and earned autonomy.
+        ledger = conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+        assert ledger == 0
+
+    assert model.stages == ["reproduce", "implement"], "a human report is not falsified"
+    assert model.cwds[1] != checkout, "implement must write in a worktree"
+
+    # Kept: a branch whose commit carries the fix, and a patch saying the same.
+    assert outcome.branch == f"whetstone/fix-{row.id[:8]}"
+    assert "if not prices" in _git(checkout, "show", f"{outcome.branch}:orders.py")
+    assert "if not prices" in Path(outcome.patch).read_text(encoding="utf-8")
+    assert Path(outcome.patch).with_suffix(".json").is_file()
+
+    # The checkout: same file, same HEAD, nothing new.
+    assert (checkout / "orders.py").read_text(encoding="utf-8") == _BUGGY
+    assert _git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert _git(checkout, "status", "--porcelain") == ""
+
+
+@needs_docker
+def test_a_fix_that_does_not_fix_it_keeps_a_patch_and_no_branch(checkout, state, sandbox_image):
+    cfg = _cfg(sandbox_image)
+    model = _Model(fix=_NOT_A_FIX)
+    with contextlib.closing(connect(state)) as conn:
+        row, _ = report_bug(conn, cfg, checkout, state, what="crashes on []",
+                            where="orders.py:2", provider=model)
+        outcome = fix_finding(conn, cfg, checkout, state, row, provider=model)
+
+    assert outcome.implemented and not outcome.verified
+    assert outcome.branch is None
+    assert Path(outcome.patch).is_file()
+    assert "whetstone/fix-" not in _git(checkout, "branch", "--list")
+
+
+def _unreproduced(conn) -> object:
+    upsert(conn, Candidate(
+        lens="code-defects", rule_id="defect", subject="orders.py:2",
+        title="t", detail="d", severity=Severity.high,
+        evidence=Evidence(kind=EvidenceKind.critique, summary="C: t", data={
+            "observation": "o",
+            "reproduction": {"executed": False, "reproduced": False,
+                             "verdict": "not attempted", "payload": None},
+        }),
+    ), "run-1", "2026-12-22T00:00:00+00:00")
+    (row,) = list_findings(conn, state=None)
+    return row
+
+
+def test_fix_refuses_without_a_reproduction_and_spends_nothing(checkout, state):
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn:
+        row = _unreproduced(conn)
+        with pytest.raises(FixError, match="no executed reproduction"):
+            fix_finding(conn, _cfg("img"), checkout, state, row, provider=model)
+    assert model.stages == []
+
+
+def test_debug_refuses_without_a_test_command_and_spends_nothing(checkout, state):
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn, pytest.raises(FixError, match="test"):
+        report_bug(conn, _cfg("img", test=None), checkout, state,
+                   what="x", where="orders.py", provider=model)
+    assert model.stages == []
+
+
+def test_debug_refuses_without_a_sandbox_and_spends_nothing(checkout, state):
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn, pytest.raises(FixError, match="sandbox"):
+        report_bug(conn, _cfg(None), checkout, state,
+                   what="x", where="orders.py", provider=model)
+    assert model.stages == []
+
+
+# --- what the review found ---------------------------------------------------------
+
+
+@needs_docker
+def test_a_bug_absent_at_head_is_refused_before_any_fix_is_paid_for(
+    checkout, state, sandbox_image
+):
+    """`debug` reproduces against the working tree; `fix` works from HEAD. If
+    the bug only exists in uncommitted code, "the reproduction now fails"
+    would be true with or without a fix, so check 1 would pass for nothing."""
+    (checkout / "orders.py").write_text(_FIX, encoding="utf-8")
+    _git(checkout, "commit", "-am", "fixed at HEAD", "--no-gpg-sign", "-q")
+    (checkout / "orders.py").write_text(_BUGGY, encoding="utf-8")  # uncommitted bug
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn:
+        row, _ = report_bug(conn, _cfg(sandbox_image), checkout, state,
+                            what="crashes on []", where="orders.py", provider=model)
+        assert row.grade == "A"
+        outcome = fix_finding(conn, _cfg(sandbox_image), checkout, state, row, provider=model)
+
+    assert "implement" not in model.stages
+    assert not outcome.implemented and not outcome.verified
+    assert any("does not show the bug at HEAD" in r for r in outcome.reasons)
+
+
+def _report(conn, checkout, state, what, where="orders.py"):
+    """A report whose reproduction never ran (no stage reached), for the
+    bookkeeping tests that need no container."""
+    from unittest import mock
+
+    from whetstone import fixing
+
+    outcome = {"reproduced": False, "verdict": "not executed", "executed": False,
+               "has_runnable_artifact": False, "payload": None, "provenance": {}}
+    with mock.patch.object(fixing, "reproduce", return_value=(outcome, [])), \
+         mock.patch.object(fixing, "availability", return_value=None):
+        row, _ = report_bug(conn, _cfg("img"), checkout, state, what=what,
+                            where=where, provider=_Model())
+    return row
+
+
+def test_two_different_bugs_in_one_file_are_two_findings(checkout, state):
+    with contextlib.closing(connect(state)) as conn:
+        first = _report(conn, checkout, state, "crashes on []")
+        second = _report(conn, checkout, state, "wrong rounding on totals")
+        again = _report(conn, checkout, state, "Crashes   on []")
+        assert first.id != second.id, "a second report overwrote the first"
+        assert again.id == first.id, "the same report filed twice is one finding"
+
+
+def test_a_rejected_report_is_refused_before_anything_is_spent(checkout, state):
+    from whetstone.queue.dispositions import Disposition
+    from whetstone.queue.dispositions import apply as apply_disposition
+
+    model = _Model()
+    with contextlib.closing(connect(state)) as conn:
+        row = _report(conn, checkout, state, "crashes on []")
+        apply_disposition(conn, row.id, Disposition.reject, reason="not a bug",
+                          now="2026-12-22T00:00:00+00:00")
+        with pytest.raises(FixError, match="rejected"):
+            report_bug(conn, _cfg("img"), checkout, state, what="crashes on []",
+                       where="orders.py", provider=model)
+        (rejected,) = list_findings(conn, state=None)
+        with pytest.raises(FixError, match="rejected"):
+            fix_finding(conn, _cfg("img"), checkout, state, rejected, provider=model)
+    assert model.stages == []

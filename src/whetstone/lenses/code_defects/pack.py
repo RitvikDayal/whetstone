@@ -48,6 +48,7 @@ from ..base import (
     LensRuntime,
     LensScope,
     RunContext,
+    dedupe_key,
 )
 from .falsify import falsify
 from .grade import Grade, grade_finding
@@ -304,7 +305,20 @@ class CodeDefectsPack:
         this pipeline cannot record without inventing a value for it.
         """
         carried: list[dict[str, Any]] = []
+        known: list[str] = []
+        keys: set[str] = set()
         for candidate in candidates:
+            # THE LEDGER AS A BASELINE. Reproducing and falsifying a finding the
+            # store already holds was measured at 72% of one run's spend, and a
+            # re-judgement can only flip a verdict a human may already have
+            # acted on (#33). Skipped before any paid stage, and named.
+            # Two hunt angles reporting one subject are one finding to the
+            # store, so the second is "already known" within this run too.
+            key = dedupe_key(self.name, _RULE_ID, str(candidate.get("subject")))
+            state = ctx.known.get(key) or ("found twice this run" if key in keys else None)
+            if state is not None:
+                known.append(f"{candidate.get('subject')} ({state})")
+                continue
             declared = candidate.get("severity")
             severity = _SEVERITY_FROM_MODEL.get(str(declared))
             title = str(candidate.get("title"))
@@ -327,7 +341,15 @@ class CodeDefectsPack:
                     f"not absent -- re-run at tier deep to have it checked."
                 )
                 continue
+            keys.add(key)
             carried.append(candidate)
+        if known:
+            ctx.skip(
+                f"code-defects: {len(known)} candidate(s) are already in the "
+                f"queue and were not reproduced or falsified again: "
+                f"{'; '.join(known)}. To have one judged again, "
+                f"`whetstone decide <id> needs_evidence`."
+            )
         return carried
 
     def _not_reached(
