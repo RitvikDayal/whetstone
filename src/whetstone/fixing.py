@@ -319,7 +319,7 @@ def fix_finding(
             # that check would pass whatever the fix did. Checked before the
             # implement call, so a refusal costs nothing.
             code, _, _ = replay(work, artifact, test_command, image)
-            _owned(work, tree)
+            _owned(work, tree, outcome)
             if code != 0:
                 outcome.reasons.append(
                     f"the reproduction does not show the bug at HEAD {base[:8]} "
@@ -342,7 +342,7 @@ def fix_finding(
             prefix = "" if inner == "." else inner + "/"
             if not result["implemented"]:
                 return outcome
-            _owned(work, tree)
+            _owned(work, tree, outcome)
             outcome.implemented = True
             # never_touch and .git/ bind the fix too. The edit landed in a
             # throwaway worktree; refusing here means it never leaves it.
@@ -370,9 +370,9 @@ def fix_finding(
                 test_command=test_command,
                 image=image,
             )
-            outcome.verified = check.verified
             outcome.reasons += check.reasons
-            _owned(work, tree)
+            _owned(work, tree, outcome)
+            outcome.verified = check.verified
             _keep(repo, tree, finding, outcome, base, root, short, run_id, tested)
             if (
                 outcome.verified
@@ -397,18 +397,20 @@ def fix_finding(
     return outcome
 
 
-def _owned(work: Path, tree: Path) -> None:
+def _owned(work: Path, tree: Path, outcome: FixOutcome) -> None:
     """Refuse if git, asked from *work*, no longer finds the repair tree. A
     nested project has no .git of its own to mount read-only, so a sandboxed
     run could create one, and every later git command here would describe
     that repository instead."""
     top = _git(work, ["rev-parse", "--show-toplevel"], check=False)
     if not top or Path(top).resolve() != tree.resolve():
-        raise FixError(
+        why = (
             f"git in {work} now finds {top or 'no repository'} rather than the "
             "repair tree: something run in the sandbox made it its own "
             "repository. Nothing was kept."
         )
+        outcome.reasons.append(why)  # the saved record says so, not only the CLI
+        raise FixError(why)
 
 
 def _keep(

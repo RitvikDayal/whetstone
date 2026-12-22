@@ -31,7 +31,6 @@ matters more here because the next step after verification is opening a PR.
 
 from __future__ import annotations
 
-import subprocess
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +39,7 @@ from typing import Any
 from .errors import WhetstoneError
 from .lenses.code_defects.reproduce import _bound_failure, _verdict_from
 from .sandbox import availability, run_sandboxed
+from .worktree import _git
 
 # Same ceiling reproduce.py uses for a container run.
 _TIMEOUT = 300
@@ -134,6 +134,10 @@ def verify(
         return outcome
 
     outcome.executed = True
+    # Pinned BEFORE any test runs. A nested project has no .git of its own to
+    # mount read-only, so a test could plant one; git discovering it would
+    # then read that repository's config on the host.
+    pin = _pin(worktree)
 
     # --- 1. the reproduction must stop passing --------------------------------
     if reproduction_artifact:
@@ -185,7 +189,7 @@ def verify(
     # regression test that passes against the unfixed code guards nothing, and
     # nothing about running it once can tell the difference.
     try:
-        with _reverted(worktree, changed_files, keep=path):
+        with _reverted(worktree, changed_files, keep=path, pin=pin):
             without_fix, _ = _run(command, worktree, image)
     except _Escaped as exc:
         outcome.reasons.append(str(exc))
@@ -244,6 +248,13 @@ def replay(
     return code, seen, why
 
 
+def _pin(worktree: Path) -> list[str]:
+    """`--git-dir`/`--work-tree` for *worktree*'s repository, or [] outside one."""
+    gitdir = _git(worktree, ["rev-parse", "--absolute-git-dir"], check=False)
+    top = _git(worktree, ["rev-parse", "--show-toplevel"], check=False)
+    return ["--git-dir", gitdir, "--work-tree", top] if gitdir and top else []
+
+
 class _Escaped(WhetstoneError):
     """A path the host was about to write resolves outside the worktree."""
 
@@ -268,8 +279,11 @@ class _reverted:
     pass by removing the thing being run.
     """
 
-    def __init__(self, worktree: Path, changed: list[str], *, keep: str) -> None:
+    def __init__(
+        self, worktree: Path, changed: list[str], *, keep: str, pin: list[str] | None = None,
+    ) -> None:
         self._worktree = worktree
+        self._pin = pin or []
         self._targets = [c for c in changed if c and c != keep]
         self._saved: dict[str, bytes | None] = {}
 
@@ -279,15 +293,10 @@ class _reverted:
             self._saved[rel] = path.read_bytes() if path.is_file() else None
             # `git checkout -- <path>` restores a tracked file to HEAD; an
             # untracked one has no HEAD version, so it is removed instead.
-            result = subprocess.run(
-                ["git", "--no-optional-locks", "checkout", "HEAD", "--", rel],
-                cwd=self._worktree,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            if result.returncode != 0 and path.exists():
+            # Hardened, and pinned to the repository found before the tests ran.
+            restored = _git(self._worktree, [*self._pin, "checkout", "HEAD", "--", rel],
+                            check=False)
+            if restored is None and path.exists():
                 path.unlink()
 
     def __exit__(self, *exc: object) -> None:

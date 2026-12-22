@@ -545,3 +545,23 @@ def test_verification_paths_follow_a_project_linked_inside_the_repository(checko
         row = _reproduced(conn)
         fix_finding(conn, _cfg("img"), checkout / "proj", state, row, provider=_Model())
     assert verified == [["orders.py", "test_regression.py"]]
+
+
+def test_a_refusal_after_verification_is_what_the_record_says(checkout, state):
+    """The ownership check runs after verify; the saved attempt must not say
+    verified while the CLI says refused."""
+    import json
+
+    project = _nested(checkout)
+
+    def init(work):
+        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox(init):
+        row = _reproduced(conn)
+        with pytest.raises(FixError, match="its own repository"):
+            fix_finding(conn, _cfg("img"), project, state, row, provider=_Model())
+    (record,) = (state / "fixes").glob("*.json")
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    assert saved["verified"] is False
+    assert any("its own repository" in r for r in saved["reasons"])

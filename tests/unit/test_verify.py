@@ -391,3 +391,45 @@ def test_the_reproductions_own_assertion_is_evidence_of_a_fix(tmp_path, monkeypa
     outcome = _verify(tmp_path, image="img")
     assert outcome.reproduction_now_fails is True
     assert outcome.verified, outcome.reasons
+
+
+def test_the_revert_uses_the_repository_found_before_the_tests_ran(tmp_path, monkeypatch):
+    """A nested project has no .git to mount read-only. A test that plants one
+    must not become the repository the host reverts from -- or whose config the
+    host's git reads."""
+    from types import SimpleNamespace
+
+    from whetstone import verify as module
+
+    root = tmp_path / "repo"
+    (root / "sub").mkdir(parents=True)
+    _git(root, "init", "-b", "main", "-q")
+    _git(root, "config", "user.email", "t@e.com")
+    _git(root, "config", "user.name", "T")
+    (root / "sub" / "orders.py").write_text(_BUGGY, encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "buggy", "--no-gpg-sign", "-q")
+    sub = root / "sub"
+    (sub / "orders.py").write_text(_FIXED, encoding="utf-8")
+    (sub / "test_regression.py").write_text(_REGRESSION, encoding="utf-8")
+
+    seen = []
+
+    def run(command, worktree, image, timeout, env=None):
+        if "--junit-xml" in command:  # the replay: the reproduction is gone
+            report = command.split("--junit-xml=")[1].split()[0]
+            (Path(worktree) / report).write_text(
+                '<testsuite><testcase name="t"><failure message="WHETSTONE-REPRO: gone"/>'
+                "</testcase></testsuite>", encoding="utf-8")
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        if not seen:  # with the fix: the test plants a repository
+            subprocess.run(["git", "init", "-q"], cwd=worktree, check=True)
+            seen.append(None)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        seen.append((Path(worktree) / "orders.py").read_text(encoding="utf-8"))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(module, "availability", lambda image: None)
+    monkeypatch.setattr(module, "run_sandboxed", run)
+    _verify(sub, image="img")
+    assert seen[1] == _BUGGY, "the revert must restore from the outer repository's HEAD"
