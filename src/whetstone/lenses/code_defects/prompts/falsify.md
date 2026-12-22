@@ -33,11 +33,13 @@ Consider each, and any others you can reach:
 ## Size is not a reason to kill it
 
 Whether a real defect is worth fixing is the owner's call, not yours. If the
-behaviour is a genuine defect but minor -- no callers yet, an edge case, a
-helper nobody reaches -- **confirm it** and say how small it is through
+behaviour is a genuine defect but minor -- a rare edge case, a wrong
+message, a small inaccuracy -- **confirm it** and say how small it is through
 `severity_adjustment` (`low` or `info`). Refute only when one of the reasons
 above shows it is not a defect at all. "Real, but too small to matter" is a
-confirmation with a low severity, never a refutation.
+confirmation with a low severity, never a refutation. Code no real
+configuration reaches is still refuted as unreachable, even when a test can
+call it directly.
 
 ## What you must return
 

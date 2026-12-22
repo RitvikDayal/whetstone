@@ -248,3 +248,53 @@ def test_an_untracked_fix_file_is_restored_too(fixed_tree, sandbox_image):
         changed_files=["orders.py", "helper.py", "test_regression.py"],
     )
     assert (fixed_tree / "helper.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def _stub_runs(monkeypatch, codes):
+    """Sandbox runs answered from *codes*, in order; records each call's env."""
+    from types import SimpleNamespace
+
+    from whetstone import verify as module
+
+    calls = []
+
+    def run(command, worktree, image, timeout, env=None):
+        calls.append(env)
+        return SimpleNamespace(returncode=codes.pop(0), stdout="", stderr="")
+
+    monkeypatch.setattr(module, "availability", lambda image: None)
+    monkeypatch.setattr(module, "run_sandboxed", run)
+    return calls
+
+
+@pytest.mark.parametrize("code", [2, 4, 125])
+def test_a_reproduction_that_did_not_run_is_not_evidence_of_a_fix(tmp_path, monkeypatch, code):
+    """Docker exit 125 or a collection error after the fix is no result at
+    all; read as "the reproduction now fails" it verified fixes nobody saw."""
+    _stub_runs(monkeypatch, [code, 0, 1])
+    outcome = _verify(tmp_path, image="img")
+    assert outcome.reproduction_now_fails is False
+    assert not outcome.verified
+    assert any(f"exit {code}" in r for r in outcome.reasons)
+
+
+def test_verification_runs_write_no_bytecode(tmp_path, monkeypatch):
+    calls = _stub_runs(monkeypatch, [1, 0, 1])
+    _verify(tmp_path, image="img")
+    assert calls and all(env == {"PYTHONDONTWRITEBYTECODE": "1"} for env in calls)
+
+
+def test_replay_does_not_write_through_a_committed_symlink(tmp_path, monkeypatch):
+    from whetstone.verify import replay
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("precious", encoding="utf-8")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    try:
+        (tree / "test_whetstone_verify_repro.py").symlink_to(outside)
+    except OSError:
+        pytest.skip("this machine cannot create symlinks")
+    _stub_runs(monkeypatch, [0])
+    assert replay(tree, "def test_x(): pass\n", "pytest", "img") == 0
+    assert outside.read_text(encoding="utf-8") == "precious"

@@ -45,6 +45,7 @@ from .provider.base import Provider
 from .queue.dispositions import Disposition
 from .queue.dispositions import apply as apply_disposition
 from .sandbox import availability
+from .scope.resolver import is_write_forbidden
 from .severity import Severity
 from .store.findings import Finding, list_findings, upsert
 from .verify import replay, verify
@@ -76,6 +77,7 @@ class FixOutcome:
     summary: str | None = None
     changed_files: list[str] = field(default_factory=list)
     branch: str | None = None
+    commit: str | None = None
     patch: str | None = None
     cost_usd: float = 0.0
 
@@ -332,6 +334,22 @@ def fix_finding(
             if not result["implemented"]:
                 return outcome
             outcome.implemented = True
+            # never_touch and .git/ bind the fix too. The edit landed in a
+            # throwaway worktree; refusing here means it never leaves it.
+            protected = [
+                p for p in outcome.changed_files
+                if is_write_forbidden(tree / p, cfg.boundaries, project_root=work)
+            ]
+            if protected:
+                outcome.reasons.append(
+                    f"the fix changed {', '.join(protected)}, which this project "
+                    f"protects from writes (never_touch, .git/, or outside the "
+                    f"project), so it was discarded unverified and nothing was kept."
+                )
+                return outcome
+            # The tree verify is about to test, so _keep can prove it kept that one.
+            _git(tree, ["add", "--", *outcome.changed_files])
+            tested = _git(tree, ["write-tree"])
             check = verify(
                 work,
                 reproduction_artifact=artifact,
@@ -342,9 +360,17 @@ def fix_finding(
             )
             outcome.verified = check.verified
             outcome.reasons += check.reasons
-            _keep(repo, tree, finding, outcome, base, root, short, run_id)
-            if outcome.verified and finding.state != "building" and not (
-                finding.rule_id.startswith(REPORTED_RULE)
+            _keep(repo, tree, finding, outcome, base, root, short, run_id, tested)
+            # A person may have decided something while the fix ran; theirs stands.
+            current = conn.execute(
+                "SELECT state FROM findings WHERE id = ?", (finding.id,)
+            ).fetchone()
+            if (
+                outcome.verified
+                and current is not None
+                and current[0] == finding.state
+                and finding.state != "building"
+                and not finding.rule_id.startswith(REPORTED_RULE)
             ):
                 # A verified fix of a HUNTED finding is the implement decision
                 # the lens's track record counts. A person's own report is not
@@ -362,11 +388,18 @@ def fix_finding(
 
 def _keep(
     repo: Path, tree: Path, finding: Finding,
-    outcome: FixOutcome, base: str, root: Path, short: str, run_id: str,
+    outcome: FixOutcome, base: str, root: Path, short: str, run_id: str, tested: str | None,
 ) -> None:
     """Commit the change in the worktree; always keep the patch, and keep a
     branch only for a verified fix -- an unverified one is for reading."""
     _git(tree, ["add", "--", *outcome.changed_files])
+    if outcome.verified and _git(tree, ["write-tree"]) != tested:
+        # The suite runs with the worktree mounted writable.
+        outcome.verified = False
+        outcome.reasons.append(
+            "the files changed while they were being verified, so what would be "
+            "kept is not what passed. Kept as an unverified patch only."
+        )
     message = (
         f"fix: {finding.title[:64]}\n\n{outcome.summary or ''}\n\n"
         f"Whetstone finding {finding.id}. "
@@ -376,11 +409,14 @@ def _keep(
     _git(tree, ["-c", "user.name=Whetstone", "-c", "user.email=whetstone@localhost",
                 "-c", "commit.gpgsign=false", "commit", "-q", "-m", message])
     head = _git(tree, ["rev-parse", "HEAD"])
+    outcome.commit = head
     diff = _git(tree, ["diff", "--no-ext-diff", "--no-textconv", "--binary", base, head]) or ""
     outcome.patch = str(_write_state(root, f"{run_id}.patch", diff + "\n"))
     if outcome.verified:
-        outcome.branch = f"whetstone/fix-{short}"
-        _git(repo, ["branch", "-f", outcome.branch, head])
+        branch = f"whetstone/fix-{short}"
+        _git(repo, ["branch", "-f", branch, head])
+        # Recorded only once git has it; `commit` says which attempt it holds.
+        outcome.branch = branch
 
 
 def _record(root: Path, run_id: str, outcome: FixOutcome) -> None:

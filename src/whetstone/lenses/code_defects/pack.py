@@ -347,8 +347,9 @@ class CodeDefectsPack:
             ctx.skip(
                 f"code-defects: {len(known)} candidate(s) are already in the "
                 f"queue and were not reproduced or falsified again: "
-                f"{'; '.join(known)}. To have one judged again, "
-                f"`whetstone decide <id> needs_evidence`."
+                f"{'; '.join(known)}. A rejection is permanent. To have an "
+                f"open one judged again, `whetstone decide <id> needs_evidence "
+                f"--reason \"<what is missing>\"`."
             )
         return carried
 

@@ -1567,4 +1567,21 @@ def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
     keys = {f.dedupe_key: f.subject for f in list_findings(conn, state=None)}
     assert sorted(keys[k] for k in known) == ["a.py:1", "d.py:1"]
     assert known_findings(conn, "rendered-ui") == {}
+
+    # Answered: a later run re-graded it, so the request no longer reopens it.
+    (n,) = [f for f in list_findings(conn, state=None) if f.subject == "n.py:1"]
+    upsert(conn, Candidate(
+        lens="code-defects", rule_id="defect", subject="n.py:1", title="t",
+        detail="d", severity=Severity.high,
+        evidence=Evidence(EvidenceKind.critique, "s", {}),
+        grade=Grade("A"), grade_reason="r",
+    ), "run-2", "2026-12-23T00:00:00+00:00")
+    assert n.dedupe_key in known_findings(conn, "code-defects")
+
+    # Asked again after that: it stalls, and is still judged again.
+    apply_disposition(conn, n.id, Disposition.needs_evidence, reason="still unsure",
+                      now="2026-12-24T00:00:00+00:00")
+    (n,) = [f for f in list_findings(conn, state=None) if f.subject == "n.py:1"]
+    assert n.state == "stalled"
+    assert n.dedupe_key not in known_findings(conn, "code-defects")
     conn.close()

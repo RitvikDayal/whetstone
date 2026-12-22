@@ -71,7 +71,10 @@ class Verification:
 
 
 def _run(command: str, worktree: Path, image: str) -> tuple[int, str]:
-    result = run_sandboxed(command, worktree, image, _TIMEOUT)
+    # No bytecode: a .pyc written into the mounted worktree before implement
+    # would be read back from git as part of the fix and committed with it.
+    result = run_sandboxed(command, worktree, image, _TIMEOUT,
+                           env={"PYTHONDONTWRITEBYTECODE": "1"})
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
 
@@ -132,14 +135,20 @@ def verify(
     # --- 1. the reproduction must stop passing --------------------------------
     if reproduction_artifact:
         code = replay(worktree, reproduction_artifact, test_command, image)
-        # PASSED means the defect is still reproducible, which means it is
-        # still there. Anything else means the artifact no longer demonstrates
-        # it -- which is what a fix looks like from this direction.
-        outcome.reproduction_now_fails = code != _PASSED
-        if not outcome.reproduction_now_fails:
+        # PASSED means the defect is still there. Only FAILED means the
+        # artifact ran and no longer shows it: a container failure or a
+        # collection error is no result at all, and reading it as "fixed"
+        # would verify a fix nobody observed.
+        outcome.reproduction_now_fails = code == _FAILED
+        if code == _PASSED:
             outcome.reasons.append(
                 "the original reproduction still passes, so the defect is "
                 "still present whatever the fix claims to have changed."
+            )
+        elif code != _FAILED:
+            outcome.reasons.append(
+                f"the original reproduction did not run cleanly against the fix "
+                f"(exit {code}), so whether the defect is gone was not observed."
             )
     else:
         outcome.reasons.append(
@@ -203,6 +212,9 @@ def replay(worktree: Path, content: str, test_command: str, image: str) -> int:
     the base commit would make check 1 pass whatever the fix does.
     """
     artifact = worktree / "test_whetstone_verify_repro.py"
+    # A committed symlink at this name would carry the write out of the
+    # worktree. Unlinking removes the link, never its target.
+    artifact.unlink(missing_ok=True)
     artifact.write_text(content, encoding="utf-8")
     try:
         code, _ = _run(_select(test_command, artifact.name), worktree, image)

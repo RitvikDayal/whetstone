@@ -22,6 +22,8 @@ and everything below 1.0 may break without a major bump.
 
 - **A candidate already in the queue stops after the hunt.** Re-reproducing and
   re-falsifying known findings was measured at 72% of one run's spend (#59a).
+  Queued findings graded C or not graded, and ones sent back with
+  `needs_evidence` and not re-graded since, are still judged again.
 - **The falsifier may no longer kill a finding for being too small.** The
   measured flap in #33 was entirely about that judgement. A real but minor
   defect is now confirmed with a lowered `severity_adjustment`.

@@ -14,6 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .. import __version__
 from ..config.loader import CONFIG_NAME
@@ -34,17 +35,19 @@ def _repo_prefix(project_root: Path) -> str:
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
+    # Only the newline: whitespace at either end can belong to a directory name.
+    return out.stdout.rstrip("\n") if out.returncode == 0 else ""
 
 
 def _location(subject: str, project_root: Path, prefix: str = "") -> dict[str, Any] | None:
     """A physical location, or None when the subject is not a file in the
     project (a package name, a route) -- better no location than a wrong one."""
     match = _ADDRESS.match(subject)
-    path = match["path"] if match else subject
+    # The hunt accepts `src\\a.py` for `src/a.py`; so must this, on Linux too.
+    path = (match["path"] if match else subject).replace("\\", "/")
     if not (project_root / path).is_file():
         return None
-    uri = prefix + Path(path).as_posix()
+    uri = quote(prefix + path)
     location: dict[str, Any] = {"artifactLocation": {"uri": uri}}
     if match:
         start = int(match["start"])
@@ -63,7 +66,7 @@ def render_sarif(rows: list[dict[str, Any]], *, project_root: Path) -> str:
     # a package or a route is anchored to the project's config file, and its
     # message says where it really is.
     fallback = {"physicalLocation": {
-        "artifactLocation": {"uri": prefix + CONFIG_NAME},
+        "artifactLocation": {"uri": quote(prefix + CONFIG_NAME)},
         "region": {"startLine": 1, "endLine": 1},
     }}
     for row in rows:

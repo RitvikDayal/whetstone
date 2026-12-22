@@ -813,7 +813,8 @@ def test_a_candidate_already_in_the_store_costs_nothing_past_the_hunt(ctx):
     assert [c.subject for c in found] == ["other.py:12"]
     assert provider.stages().count("reproduce") == 1
     assert provider.stages().count("falsify") == 1
-    assert any("app.py:12 (rejected)" in s and "needs_evidence" in s for s in ctx.skips)
+    assert any("app.py:12 (rejected)" in s and "rejection is permanent" in s
+               and "needs_evidence --reason" in s for s in ctx.skips)
 
 
 def test_the_baseline_key_is_the_one_the_store_holds(ctx):

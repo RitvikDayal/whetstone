@@ -19,6 +19,7 @@ import pytest
 
 from conftest import needs_docker
 from whetstone.config.model import (
+    BoundariesConfig,
     CommandsConfig,
     EnvironmentConfig,
     LensConfig,
@@ -119,10 +120,13 @@ def checkout(tmp_path: Path) -> Path:
     return root
 
 
-def _cfg(image: str | None, test: str | None = "python -m pytest -q") -> WhetstoneConfig:
+def _cfg(
+    image: str | None, test: str | None = "python -m pytest -q", never_touch=(),
+) -> WhetstoneConfig:
     options = {"sandbox_image": image} if image else {}
     return WhetstoneConfig(
         project=ProjectConfig(name="t"),
+        boundaries=BoundariesConfig(never_touch=list(never_touch)),
         environment=EnvironmentConfig(commands=CommandsConfig(test=test)),
         lenses={"code-defects": LensConfig(options=options)},
     )
@@ -297,3 +301,99 @@ def test_a_rejected_report_is_refused_before_anything_is_spent(checkout, state):
         with no_sandbox, pytest.raises(FixError, match="rejected"):
             fix_finding(conn, _cfg("img"), checkout, state, rejected, provider=model)
     assert model.stages == []
+
+
+# -- the orchestration around the container, runnable on Windows CI --------------
+
+
+def _reproduced(conn) -> object:
+    upsert(conn, Candidate(
+        lens="code-defects", rule_id="defect", subject="orders.py:2",
+        title="t", detail="d", severity=Severity.high,
+        evidence=Evidence(kind=EvidenceKind.critique, summary="A: t", data={
+            "observation": "o",
+            "reproduction": {"executed": True, "reproduced": True, "verdict": "reproduced",
+                             "payload": {"artifact": {"kind": "pytest", "content": _REPRO}}},
+        }),
+    ), "run-1", "2026-12-22T00:00:00+00:00")
+    (row,) = list_findings(conn, state=None)
+    return row
+
+
+@contextlib.contextmanager
+def _stand_in_sandbox(during_verify=None):
+    """Replay and verify answered without a container: everything around them
+    (worktree, never_touch, keep, branch, the ledger) still runs for real."""
+    from unittest import mock
+
+    from whetstone import fixing
+    from whetstone.verify import Verification
+
+    calls = []
+
+    def fake_verify(work, **_):
+        calls.append(work)
+        if during_verify:
+            during_verify(work)
+        return Verification(verified=True, executed=True, reasons=["verified (stand-in)."])
+
+    with mock.patch.object(fixing, "availability", return_value=None), \
+         mock.patch.object(fixing, "replay", return_value=0), \
+         mock.patch.object(fixing, "verify", side_effect=fake_verify):
+        yield calls
+
+
+def test_a_verified_fix_is_kept_on_a_branch_and_the_checkout_is_untouched(checkout, state):
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox():
+        row = _reproduced(conn)
+        outcome = fix_finding(conn, _cfg("img"), checkout, state, row, provider=_Model())
+        implements = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE disposition = 'implement'").fetchone()[0]
+    assert outcome.verified, outcome.reasons
+    assert _git(checkout, "rev-parse", outcome.branch) == outcome.commit
+    assert "if not prices" in _git(checkout, "show", f"{outcome.branch}:orders.py")
+    assert implements == 1, "a verified fix of a hunted finding is an implement decision"
+    assert (checkout / "orders.py").read_text(encoding="utf-8") == _BUGGY
+    assert _git(checkout, "status", "--porcelain") == ""
+
+
+def test_a_fix_that_touches_a_protected_file_is_discarded(checkout, state):
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox() as verified:
+        row = _reproduced(conn)
+        outcome = fix_finding(conn, _cfg("img", never_touch=["orders.py"]),
+                              checkout, state, row, provider=_Model())
+    assert not outcome.verified
+    assert outcome.branch is None and outcome.patch is None
+    assert verified == [], "a protected change must not even reach verification"
+    assert any("orders.py" in r and "protects" in r for r in outcome.reasons)
+
+
+def test_files_changed_during_verification_are_not_kept_as_verified(checkout, state):
+    def tamper(work):
+        (work / "orders.py").write_text(_NOT_A_FIX, encoding="utf-8")
+
+    with contextlib.closing(connect(state)) as conn, _stand_in_sandbox(tamper):
+        row = _reproduced(conn)
+        outcome = fix_finding(conn, _cfg("img"), checkout, state, row, provider=_Model())
+    assert not outcome.verified
+    assert outcome.branch is None
+    assert outcome.patch is not None
+    assert any("changed while" in r for r in outcome.reasons)
+
+
+def test_a_decision_made_while_the_fix_ran_is_not_overwritten(checkout, state):
+    from whetstone.queue.dispositions import Disposition
+    from whetstone.queue.dispositions import apply as apply_disposition
+
+    with contextlib.closing(connect(state)) as conn:
+        row = _reproduced(conn)
+
+        def hand_off(_work):
+            apply_disposition(conn, row.id, Disposition.hand_off, assignee="ritvik",
+                              now="2026-12-22T01:00:00+00:00")
+
+        with _stand_in_sandbox(hand_off):
+            outcome = fix_finding(conn, _cfg("img"), checkout, state, row, provider=_Model())
+        (after,) = list_findings(conn, state=None)
+    assert outcome.verified
+    assert after.state == Disposition.hand_off.resulting_state

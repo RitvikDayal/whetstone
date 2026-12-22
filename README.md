@@ -190,9 +190,11 @@ the controller observed, never from the model's confidence in itself — which i
 recorded and then deliberately never read.
 
 It costs real money and is off at `tier: quick`. A candidate already in the
-queue, in any state, stops after the hunt: it is named in the run output and
-not reproduced or falsified again, which is where most of a repeat run's money
-used to go.
+queue stops after the hunt: it is named in the run output and not reproduced or
+falsified again, which is where most of a repeat run's money used to go. The
+exceptions are judged again, and cost again: a queued finding graded C or not
+graded, and one sent back with `needs_evidence` that has not been re-graded
+since.
 
 ## Debugging and fixing
 
@@ -214,10 +216,11 @@ test must fail with the fix reverted and pass with it. A verified fix is kept as
 a local branch `whetstone/fix-<id>` and a patch under the state directory. Your
 checkout is never written to, and nothing is pushed.
 
-Both commands check everything they need (a test command, a sandbox, an
-executed reproduction to replay) before the first model call, and refuse
-without spending anything when one is missing. Both exit 0 only on success,
-so they script cleanly.
+`debug` checks for a test command and a sandbox before its first model call.
+`fix` also needs an executed reproduction, and replays it at HEAD before the
+fix is written: if the bug does not show there, it stops without spending
+anything on a fix. With `debug --fix`, the reproduction has already been paid
+for by then. Both exit 0 only on success, so they script cleanly.
 
 ## SARIF
 

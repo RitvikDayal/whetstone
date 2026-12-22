@@ -1648,6 +1648,26 @@ def test_sarif_report_carries_survivors_with_locations_and_drops_the_killed(tmp_
     assert all(r["partialFingerprints"]["whetstoneDedupeKey/v1"] for r in results)
 
 
+def test_sarif_location_is_a_uri_and_accepts_the_hunts_backslashes(tmp_path):
+    from whetstone.report.sarif import _location
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a#b.py").write_text("x = 1\n", encoding="utf-8")
+    loc = _location("src\\a#b.py:1", tmp_path, " lead/")
+    assert loc["physicalLocation"]["artifactLocation"]["uri"] == "%20lead/src/a%23b.py"
+
+
+def test_sarif_keeps_whitespace_that_belongs_to_the_directory(tmp_path):
+    import subprocess
+
+    from whetstone.report.sarif import _repo_prefix
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    sub = tmp_path / " lead"
+    sub.mkdir()
+    assert _repo_prefix(sub) == " lead/"
+
+
 def test_sarif_parses_a_line_range_into_a_region(tmp_path):
     from whetstone.report.sarif import _location
 

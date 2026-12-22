@@ -184,14 +184,17 @@ def known_findings(conn: sqlite3.Connection, lens: str) -> dict[str, str]:
 
     Left OUT, so they are checked again: a queued finding graded C (never
     reproduced -- Docker may have been down) and one a person sent back with
-    `needs_evidence`, whose whole meaning is "look again".
+    `needs_evidence`, whose whole meaning is "look again". That request is
+    answered by the next re-grade, which moves `updated_at` past it; a
+    request still newer than the row is unanswered, in any state.
     """
     return dict(
         conn.execute(
             "SELECT dedupe_key, state FROM findings WHERE lens = ? "
-            "AND NOT (state = 'queued' AND (grade IS NULL OR grade = 'C' OR "
-            "id IN (SELECT finding_id FROM decisions "
-            "WHERE disposition = 'needs_evidence')))",
+            "AND NOT (state = 'queued' AND (grade IS NULL OR grade = 'C')) "
+            "AND id NOT IN (SELECT finding_id FROM decisions "
+            "WHERE disposition = 'needs_evidence' "
+            "AND decided_at >= findings.updated_at)",
             (lens,),
         ).fetchall()
     )
