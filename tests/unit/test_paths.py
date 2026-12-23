@@ -164,6 +164,27 @@ def test_state_dir_inside_a_symlinked_git_is_refused(tmp_path):
     assert not (metadata / "whetstone").exists()
 
 
+def test_state_dir_under_a_git_that_does_not_exist_yet_is_refused(tmp_path):
+    """#74 review: identity alone missed a .git that is not there yet, then
+    created it, and refused the same setting on the next run."""
+    with pytest.raises(UnsafeStatePathError):
+        state_root(tmp_path, ".git/whetstone")
+    assert not (tmp_path / ".git").exists()
+
+
+def test_state_dir_inside_a_linked_worktrees_gitdir_is_refused(tmp_path):
+    """#74 review: a `.git` file points at the real gitdir elsewhere."""
+    gitdir = tmp_path / "main" / ".git" / "worktrees" / "wt"
+    gitdir.mkdir(parents=True)
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    with pytest.raises(UnsafeStatePathError):
+        state_root(worktree, str(gitdir / "whetstone"))
+    assert not (gitdir / "whetstone").exists()
+    assert state_root(worktree, str(tmp_path / "main" / "elsewhere")).is_dir()
+
+
 def test_a_case_alias_of_git_is_refused_where_the_volume_ignores_case(tmp_path):
     (tmp_path / ".git").mkdir()
     if not (tmp_path / ".GIT").exists():

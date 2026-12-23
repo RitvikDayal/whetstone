@@ -222,12 +222,17 @@ def _assert_not_project_itself(
     A gitignored folder inside the project (`state_dir: .whetstone-state`) is
     a supported layout and stays allowed. Compared by file identity, not by
     spelling, so a symlinked `.git` or a `.GIT` alias on a case-insensitive
-    volume is caught too.
+    volume is caught too, and by spelling, so a `.git` that does not exist
+    yet is still reserved. A `.git` FILE (linked worktree, submodule) also
+    protects the gitdir it points at.
     """
-    git_dir = project_root / ".git"
-    if _same_file(root, project_root) or any(
-        _same_file(p, git_dir) for p in (root, *root.parents)
-    ):
+    project = project_root.resolve()
+    protected = [project / ".git", *_linked_gitdir(project / ".git")]
+    spelled = root == project or any(root.is_relative_to(g) for g in protected)
+    same = _same_file(root, project) or any(
+        _same_file(p, g) for p in (root, *root.parents) for g in protected
+    )
+    if spelled or same:
         raise UnsafeStatePathError(
             f"State path {_shown(root, override)} is the project itself or "
             "inside its .git directory, where run state would mix with the "
@@ -235,6 +240,19 @@ def _assert_not_project_itself(
             "Set `state_dir` in whetstone.yaml to a folder of its own."
             + (_ELISION_NOTE if override is not None else "")
         )
+
+
+def _linked_gitdir(dot_git: Path) -> list[Path]:
+    """The directory a `.git` file's `gitdir:` line names, if there is one."""
+    try:
+        lines = dot_git.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):  # a directory, missing, or unreadable
+        return []
+    for line in lines:
+        if line.startswith("gitdir:"):
+            target = Path(line[len("gitdir:"):].strip())
+            return [(target if target.is_absolute() else dot_git.parent / target).resolve()]
+    return []
 
 
 def _same_file(a: Path, b: Path) -> bool:
