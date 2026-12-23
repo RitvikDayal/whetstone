@@ -124,6 +124,27 @@ def test_state_root_resolves_a_path_that_does_not_exist_yet(tmp_path):
     assert result.is_dir()
 
 
+@pytest.mark.parametrize("target", [".", ".git", ".git/whetstone"])
+def test_state_dir_in_the_project_itself_or_its_git_is_refused(tmp_path, target):
+    """#44: state there would mix with the repository's own files."""
+    (tmp_path / ".git").mkdir()
+    with pytest.raises(UnsafeStatePathError) as caught:
+        state_root(tmp_path, target)
+    assert "state_dir" in str(caught.value)
+    assert not (tmp_path / ".git" / "whetstone").exists()
+
+
+def test_a_state_folder_inside_the_project_is_still_allowed(tmp_path):
+    assert state_root(tmp_path, ".whetstone-state").is_dir()
+
+
+def test_the_default_state_root_is_outside_the_project_and_allowed(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    project = tmp_path / "proj"
+    project.mkdir()
+    assert state_root(project, None).is_dir()
+
+
 def test_state_dir_pointing_at_a_file_is_a_named_error(tmp_path):
     target = tmp_path / "state"
     target.write_text("not a directory", encoding="utf-8")

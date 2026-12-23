@@ -196,6 +196,7 @@ def _state_root(project_root: Path, override: str | None) -> Path:
             root = project_root / root
     root = _resolve_root(root, override)
     assert_not_cloud_synced(root, override=override)
+    _assert_not_project_itself(root, project_root, override)
     _make_dir(root, override)
     return root
 
@@ -211,6 +212,25 @@ def ensure_state_dir(root: Path) -> Path:
     """
     _make_dir(root, None)
     return root
+
+
+def _assert_not_project_itself(
+    root: Path, project_root: Path, override: str | None
+) -> None:
+    """Refuse the project root itself and anything under its `.git` (#44).
+
+    A gitignored folder inside the project (`state_dir: .whetstone-state`) is
+    a supported layout and stays allowed.
+    """
+    project = project_root.resolve()
+    if root == project or root.is_relative_to(project / ".git"):
+        raise UnsafeStatePathError(
+            f"State path {_shown(root, override)} is the project itself or "
+            "inside its .git directory, where run state would mix with the "
+            "repository's own files.\n"
+            "Set `state_dir` in whetstone.yaml to a folder of its own."
+            + (_ELISION_NOTE if override is not None else "")
+        )
 
 
 def _resolve_root(root: Path, override: str | None) -> Path:

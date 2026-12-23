@@ -426,7 +426,18 @@ def execute_run(
                 continue
             pack = configured
 
-        scope, scope_reason = lens_scope_declaration(pack)
+        try:
+            scope, scope_reason = lens_scope_declaration(pack)
+        except Exception as exc:  # noqa: BLE001 - one pack must not end the run (#26)
+            # Reading `scope` runs pack code: a property, or the `__repr__`
+            # behind the invalid-declaration message. Same blast radius as
+            # `configure` above -- this lens is skipped, the run goes on.
+            skips.append(
+                f"{name}: reading its declared `scope` raised "
+                f"{type(exc).__name__} ({_rendered(exc)}), so this lens was "
+                "NOT run."
+            )
+            continue
         if scope_reason is not None:
             skips.append(scope_reason)
         scopes[name] = scope

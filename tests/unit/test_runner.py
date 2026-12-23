@@ -1527,6 +1527,53 @@ def test_a_configure_hook_returning_a_non_pack_skips_that_lens_alone(
     assert result.lens_count == 1
 
 
+class _HostileRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr exploded")
+
+
+class _ScopeReprRaises(_Stub):
+    name = "scoperepr"
+    scope = _HostileRepr()
+
+
+class _ScopePropertyRaises(_Stub):
+    name = "scopeprop"
+
+    @property
+    def scope(self):
+        raise RuntimeError("scope property exploded")
+
+
+@pytest.mark.parametrize(
+    ("pack", "lens", "said"),
+    [
+        (_ScopeReprRaises(), "scoperepr", "repr exploded"),
+        (_ScopePropertyRaises(), "scopeprop", "scope property exploded"),
+    ],
+    ids=["repr", "property"],
+)
+def test_a_scope_that_raises_skips_that_lens_alone(pack, lens, said, tmp_path, monkeypatch):
+    """#26: reading `scope` runs pack code before the `runs` row exists. A raise
+    there escaped `execute_run`, so one pack ended the whole run."""
+    monkeypatch.setattr("whetstone.runner.resolve_files", lambda *a, **k: ())
+    register(pack)
+    register(_Stub())
+    conn = connect(tmp_path)
+
+    result = execute_run(
+        conn, _cfg(**{lens: {}, "stub": {}}), tmp_path, tmp_path,
+        tier="quick", changed_only=False,
+    )
+
+    assert result.status == "complete"
+    assert any(
+        lens in skip and said in skip and "NOT run" in skip for skip in result.skips
+    ), result.skips
+    assert result.new == 1
+    assert result.lens_count == 1
+
+
 def test_a_pack_without_configure_still_runs(tmp_path, monkeypatch):
     """The population guard: the hook is optional, and a pack written before it
     existed -- including every installed third-party one -- must be untouched."""
