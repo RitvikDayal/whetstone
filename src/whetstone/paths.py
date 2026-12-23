@@ -220,10 +220,14 @@ def _assert_not_project_itself(
     """Refuse the project root itself and anything under its `.git` (#44).
 
     A gitignored folder inside the project (`state_dir: .whetstone-state`) is
-    a supported layout and stays allowed.
+    a supported layout and stays allowed. Compared by file identity, not by
+    spelling, so a symlinked `.git` or a `.GIT` alias on a case-insensitive
+    volume is caught too.
     """
-    project = project_root.resolve()
-    if root == project or root.is_relative_to(project / ".git"):
+    git_dir = project_root / ".git"
+    if _same_file(root, project_root) or any(
+        _same_file(p, git_dir) for p in (root, *root.parents)
+    ):
         raise UnsafeStatePathError(
             f"State path {_shown(root, override)} is the project itself or "
             "inside its .git directory, where run state would mix with the "
@@ -231,6 +235,13 @@ def _assert_not_project_itself(
             "Set `state_dir` in whetstone.yaml to a folder of its own."
             + (_ELISION_NOTE if override is not None else "")
         )
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:  # either side missing
+        return False
 
 
 def _resolve_root(root: Path, override: str | None) -> Path:

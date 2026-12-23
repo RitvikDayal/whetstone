@@ -134,6 +134,44 @@ def test_state_dir_in_the_project_itself_or_its_git_is_refused(tmp_path, target)
     assert not (tmp_path / ".git" / "whetstone").exists()
 
 
+def _dir_link(link: Path, target: Path) -> None:
+    """A directory symlink, else a Windows junction, else a skip (an error on CI)."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as exc:
+        reason = exc
+    if sys.platform == "win32":
+        done = subprocess.run(
+            f'mklink /J "{link}" "{target}"', shell=True, capture_output=True
+        )
+        if done.returncode == 0:
+            return
+    if os.environ.get("CI"):
+        raise AssertionError(f"no directory link could be created on CI: {reason}")
+    pytest.skip(f"cannot create a directory link here: {reason}")
+
+
+def test_state_dir_inside_a_symlinked_git_is_refused(tmp_path):
+    """#44 review: `.git` linked to metadata elsewhere still guards that metadata."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    _dir_link(project / ".git", metadata)
+    with pytest.raises(UnsafeStatePathError):
+        state_root(project, ".git/whetstone")
+    assert not (metadata / "whetstone").exists()
+
+
+def test_a_case_alias_of_git_is_refused_where_the_volume_ignores_case(tmp_path):
+    (tmp_path / ".git").mkdir()
+    if not (tmp_path / ".GIT").exists():
+        pytest.skip("case-sensitive volume: .GIT is a different directory here")
+    with pytest.raises(UnsafeStatePathError):
+        state_root(tmp_path, ".GIT/whetstone")
+
+
 def test_a_state_folder_inside_the_project_is_still_allowed(tmp_path):
     assert state_root(tmp_path, ".whetstone-state").is_dir()
 
