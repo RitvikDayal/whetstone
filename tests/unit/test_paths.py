@@ -185,6 +185,37 @@ def test_state_dir_inside_a_linked_worktrees_gitdir_is_refused(tmp_path):
     assert state_root(worktree, str(tmp_path / "main" / "elsewhere")).is_dir()
 
 
+def _linked_worktree(tmp_path: Path, gitdir_name: str = "wt") -> tuple[Path, Path, Path]:
+    main_git = tmp_path / "main" / ".git"
+    gitdir = main_git / "worktrees" / gitdir_name
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    return worktree, gitdir, main_git
+
+
+def test_state_dir_inside_a_linked_worktrees_shared_git_is_refused(tmp_path):
+    """#74 review: the worktree's `commondir` names the main repository's .git."""
+    worktree, _, main_git = _linked_worktree(tmp_path)
+    with pytest.raises(UnsafeStatePathError):
+        state_root(worktree, str(main_git / "whetstone"))
+    assert not (main_git / "whetstone").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows drops trailing spaces in names")
+def test_a_gitdir_with_a_trailing_space_is_protected_as_written(tmp_path):
+    worktree, gitdir, _ = _linked_worktree(tmp_path, "wt ")
+    with pytest.raises(UnsafeStatePathError):
+        state_root(worktree, str(gitdir / "whetstone"))
+
+
+def test_a_malformed_gitfile_does_not_end_the_run(tmp_path):
+    (tmp_path / ".git").write_text("gitdir: bad\x00path\n", encoding="utf-8")
+    assert state_root(tmp_path, ".whetstone-state").is_dir()
+
+
 def test_a_case_alias_of_git_is_refused_where_the_volume_ignores_case(tmp_path):
     (tmp_path / ".git").mkdir()
     if not (tmp_path / ".GIT").exists():

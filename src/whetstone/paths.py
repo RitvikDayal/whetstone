@@ -243,16 +243,24 @@ def _assert_not_project_itself(
 
 
 def _linked_gitdir(dot_git: Path) -> list[Path]:
-    """The directory a `.git` file's `gitdir:` line names, if there is one."""
+    """The gitdir a `.git` file names, and the shared dir its `commondir` names.
+
+    Parsed as git does: `gitdir: ` then the rest, minus trailing line endings,
+    so a trailing space in the name is kept. Malformed metadata (a NUL, a
+    symlink loop) protects nothing extra rather than ending the run.
+    """
+    found: list[Path] = []
     try:
-        lines = dot_git.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):  # a directory, missing, or unreadable
-        return []
-    for line in lines:
-        if line.startswith("gitdir:"):
-            target = Path(line[len("gitdir:"):].strip())
-            return [(target if target.is_absolute() else dot_git.parent / target).resolve()]
-    return []
+        text = dot_git.read_text(encoding="utf-8")
+        if not text.startswith("gitdir: "):
+            return found
+        gitdir = (dot_git.parent / text[len("gitdir: "):].rstrip("\r\n")).resolve()
+        found.append(gitdir)
+        common = (gitdir / "commondir").read_text(encoding="utf-8").rstrip("\r\n")
+        found.append((gitdir / common).resolve())
+    except (OSError, UnicodeDecodeError, ValueError, RuntimeError):
+        pass  # not a file, no commondir, or unreadable
+    return found
 
 
 def _same_file(a: Path, b: Path) -> bool:
