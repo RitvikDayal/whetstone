@@ -200,6 +200,19 @@ def _state_root(project_root: Path, override: str | None) -> Path:
     return root
 
 
+def ensure_state_dir(root: Path) -> Path:
+    """Create *root* as a directory, or raise `StateDirError` saying why not.
+
+    For callers that already hold a resolved state path. `store.db.connect`
+    used to call `root.mkdir(parents=True, exist_ok=True)` itself, so an
+    existing file at the state path surfaced as a bare `FileExistsError`
+    (issue #7) -- the `StateDirError` that `_make_dir` already produces for the
+    same condition in `_state_root`.
+    """
+    _make_dir(root, None)
+    return root
+
+
 def _resolve_root(root: Path, override: str | None) -> Path:
     """`Path.resolve()`, plus the two failures it raises that are not OSError.
 

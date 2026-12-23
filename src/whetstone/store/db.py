@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from ..errors import SchemaVersionError, StoreError
+from ..paths import ensure_state_dir
 
 SCHEMA_VERSION = 2
 
@@ -79,6 +80,15 @@ CREATE TABLE IF NOT EXISTS runs (
 # it covers lasts microseconds -- see `_enable_wal`.
 _WAL_RETRY_SECONDS = 5.0
 _WAL_RETRY_PAUSE = 0.02
+
+# How long to wait for a concurrent first open to stamp the schema version.
+# A fresh database is created by `executescript` BEFORE `user_version` is
+# stamped, so for a few milliseconds it looks exactly like an unstamped file
+# that carries tables -- which `connect` otherwise refuses. Same retry shape
+# as `_enable_wal` above, for the same reason: the window exists only while
+# another connection is mid-initialisation.
+_STAMP_WAIT_SECONDS = 5.0
+_STAMP_POLL_PAUSE = 0.02
 
 
 # SQLite's own wording for "somebody else holds it". Matched on the message
@@ -183,15 +193,45 @@ def _journal_mode(conn: sqlite3.Connection) -> str:
     return str(row[0]).lower() if row else ""
 
 
+def _existing_tables(conn: sqlite3.Connection) -> list[str]:
+    """User tables in *conn*; sqlite_'s own bookkeeping tables do not count."""
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name"
+        )
+    ]
+
+
+def _wait_for_stamp(conn: sqlite3.Connection) -> int:
+    """Re-read `user_version` until it is non-zero or the wait runs out."""
+    deadline = time.monotonic() + _STAMP_WAIT_SECONDS
+    stamped = 0
+    while stamped == 0 and time.monotonic() < deadline:
+        time.sleep(_STAMP_POLL_PAUSE)
+        stamped = conn.execute("PRAGMA user_version").fetchone()[0]
+    return stamped
+
+
 def connect(state_root: Path) -> sqlite3.Connection:
     """Open (creating if needed) the database under *state_root*.
 
+    Raises StateDirError when *state_root* is an existing file or cannot be
+    created as a directory. That check lives in `paths.ensure_state_dir`, the
+    same one `paths.state_root` uses; `mkdir` here directly raised a bare
+    FileExistsError instead (issue #7).
+
     Raises SchemaVersionError if the database was stamped by a different
-    schema version. Zero means a fresh database and is stamped with
-    SCHEMA_VERSION; there is no migration path yet, so any other mismatch
+    schema version, or if it carries tables without any stamp. `user_version
+    == 0` means unstamped, not fresh: only a database with no tables at all is
+    fresh, and only that one is stamped with SCHEMA_VERSION. An unstamped file
+    with tables used to pass the gate and die inside `executescript` with
+    `OperationalError`; there is no migration path yet, so any other mismatch
     is refused rather than silently restamped.
     """
-    state_root.mkdir(parents=True, exist_ok=True)
+    ensure_state_dir(state_root)
     db_path = state_root / "whetstone.db"
     # timeout raises the busy-wait above sqlite3's 5s default. Two Whetstone
     # invocations against one project are not a documented workflow, but two
@@ -203,6 +243,26 @@ def connect(state_root: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
 
     stamped_version = conn.execute("PRAGMA user_version").fetchone()[0]
+    fresh = stamped_version == 0
+    if fresh:
+        existing_tables = _existing_tables(conn)
+        if existing_tables:
+            # Not fresh unless a concurrent first open is mid-initialisation:
+            # it runs `executescript` before stamping, so tables with a zero
+            # stamp are normal for that window. Wait for the stamp to land.
+            stamped_version = _wait_for_stamp(conn)
+            fresh = False
+            if stamped_version == 0:
+                conn.close()
+                raise SchemaVersionError(
+                    f"{db_path} has no schema stamp (user_version is 0) but "
+                    f"already contains tables ({', '.join(existing_tables)}). "
+                    "An unstamped file is not a fresh database, so this build "
+                    "refuses it rather than running CREATE TABLE IF NOT EXISTS "
+                    "over a shape it does not recognise. Delete "
+                    f"{db_path} and run whetstone again if this file is not "
+                    "needed."
+                )
     if stamped_version != 0 and stamped_version != SCHEMA_VERSION:
         conn.close()
         raise SchemaVersionError(
@@ -216,6 +276,6 @@ def connect(state_root: Path) -> sqlite3.Connection:
         )
 
     conn.executescript(_SCHEMA)
-    if stamped_version == 0:
+    if fresh:
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return conn

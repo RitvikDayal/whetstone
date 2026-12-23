@@ -28,6 +28,17 @@ and everything below 1.0 may break without a major bump.
   measured flap in #33 was entirely about that judgement. A real but minor
   defect is now confirmed with a lowered `severity_adjustment`.
 
+### Fixed
+
+- **`connect()` reports a state path that is a file as `StateDirError`.** It
+  ran `mkdir` itself, so an existing file there escaped as a bare
+  `FileExistsError` instead of the message `paths.state_root` already gives
+  (#7).
+- **An unstamped database that already has tables is refused as
+  `SchemaVersionError`.** `user_version == 0` meant unstamped, not fresh, so a
+  foreign `findings` table died inside `executescript` with
+  `OperationalError: no such column: state` (#7).
+
 ## 0.1.1
 
 The first version that reaches PyPI. Identical to 0.1.0 in every line of
