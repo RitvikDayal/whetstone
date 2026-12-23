@@ -164,6 +164,10 @@ def lens_scope_declaration(pack: LensPack) -> tuple[LensScope, str | None]:
     overruled, and the boundaries advisory it should have produced is missing
     with nothing saying why. The runner records the reason so the second case
     is visible.
+
+    Reads pack attributes unguarded, so it can raise anything a pack's code
+    raises. The runner turns that into a per-lens skip (#26). A new declared
+    attribute belongs behind the same guard, not a fresh bare `getattr`.
     """
     declared = getattr(pack, "scope", LensScope.file)
     try:

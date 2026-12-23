@@ -196,6 +196,7 @@ def _state_root(project_root: Path, override: str | None) -> Path:
             root = project_root / root
     root = _resolve_root(root, override)
     assert_not_cloud_synced(root, override=override)
+    _assert_not_project_itself(root, project_root, override)
     _make_dir(root, override)
     return root
 
@@ -211,6 +212,62 @@ def ensure_state_dir(root: Path) -> Path:
     """
     _make_dir(root, None)
     return root
+
+
+def _assert_not_project_itself(
+    root: Path, project_root: Path, override: str | None
+) -> None:
+    """Refuse the project root itself and anything under its `.git` (#44).
+
+    A gitignored folder inside the project (`state_dir: .whetstone-state`) is
+    a supported layout and stays allowed. Compared by file identity, not by
+    spelling, so a symlinked `.git` or a `.GIT` alias on a case-insensitive
+    volume is caught too, and by spelling, so a `.git` that does not exist
+    yet is still reserved. A `.git` FILE (linked worktree, submodule) also
+    protects the gitdir it points at.
+    """
+    project = project_root.resolve()
+    protected = [project / ".git", *_linked_gitdir(project / ".git")]
+    spelled = root == project or any(root.is_relative_to(g) for g in protected)
+    same = _same_file(root, project) or any(
+        _same_file(p, g) for p in (root, *root.parents) for g in protected
+    )
+    if spelled or same:
+        raise UnsafeStatePathError(
+            f"State path {_shown(root, override)} is the project itself or "
+            "inside its .git directory, where run state would mix with the "
+            "repository's own files.\n"
+            "Set `state_dir` in whetstone.yaml to a folder of its own."
+            + (_ELISION_NOTE if override is not None else "")
+        )
+
+
+def _linked_gitdir(dot_git: Path) -> list[Path]:
+    """The gitdir a `.git` file names, and the shared dir its `commondir` names.
+
+    Parsed as git does: `gitdir: ` then the rest, minus trailing line endings,
+    so a trailing space in the name is kept. Malformed metadata (a NUL, a
+    symlink loop) protects nothing extra rather than ending the run.
+    """
+    found: list[Path] = []
+    try:
+        text = dot_git.read_text(encoding="utf-8")
+        if not text.startswith("gitdir: "):
+            return found
+        gitdir = (dot_git.parent / text[len("gitdir: "):].rstrip("\r\n")).resolve()
+        found.append(gitdir)
+        common = (gitdir / "commondir").read_text(encoding="utf-8").rstrip("\r\n")
+        found.append((gitdir / common).resolve())
+    except (OSError, UnicodeDecodeError, ValueError, RuntimeError):
+        pass  # not a file, no commondir, or unreadable
+    return found
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:  # either side missing
+        return False
 
 
 def _resolve_root(root: Path, override: str | None) -> Path:

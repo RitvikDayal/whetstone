@@ -124,6 +124,117 @@ def test_state_root_resolves_a_path_that_does_not_exist_yet(tmp_path):
     assert result.is_dir()
 
 
+@pytest.mark.parametrize("target", [".", ".git", ".git/whetstone"])
+def test_state_dir_in_the_project_itself_or_its_git_is_refused(tmp_path, target):
+    """#44: state there would mix with the repository's own files."""
+    (tmp_path / ".git").mkdir()
+    with pytest.raises(UnsafeStatePathError) as caught:
+        state_root(tmp_path, target)
+    assert "state_dir" in str(caught.value)
+    assert not (tmp_path / ".git" / "whetstone").exists()
+
+
+def _dir_link(link: Path, target: Path) -> None:
+    """A directory symlink, else a Windows junction, else a skip (an error on CI)."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as exc:
+        reason = exc
+    if sys.platform == "win32":
+        done = subprocess.run(
+            f'mklink /J "{link}" "{target}"', shell=True, capture_output=True
+        )
+        if done.returncode == 0:
+            return
+    if os.environ.get("CI"):
+        raise AssertionError(f"no directory link could be created on CI: {reason}")
+    pytest.skip(f"cannot create a directory link here: {reason}")
+
+
+def test_state_dir_inside_a_symlinked_git_is_refused(tmp_path):
+    """#44 review: `.git` linked to metadata elsewhere still guards that metadata."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    _dir_link(project / ".git", metadata)
+    with pytest.raises(UnsafeStatePathError):
+        state_root(project, ".git/whetstone")
+    assert not (metadata / "whetstone").exists()
+
+
+def test_state_dir_under_a_git_that_does_not_exist_yet_is_refused(tmp_path):
+    """#74 review: identity alone missed a .git that is not there yet, then
+    created it, and refused the same setting on the next run."""
+    with pytest.raises(UnsafeStatePathError):
+        state_root(tmp_path, ".git/whetstone")
+    assert not (tmp_path / ".git").exists()
+
+
+def test_state_dir_inside_a_linked_worktrees_gitdir_is_refused(tmp_path):
+    """#74 review: a `.git` file points at the real gitdir elsewhere."""
+    gitdir = tmp_path / "main" / ".git" / "worktrees" / "wt"
+    gitdir.mkdir(parents=True)
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    with pytest.raises(UnsafeStatePathError):
+        state_root(worktree, str(gitdir / "whetstone"))
+    assert not (gitdir / "whetstone").exists()
+    assert state_root(worktree, str(tmp_path / "main" / "elsewhere")).is_dir()
+
+
+def _linked_worktree(tmp_path: Path, gitdir_name: str = "wt") -> tuple[Path, Path, Path]:
+    main_git = tmp_path / "main" / ".git"
+    gitdir = main_git / "worktrees" / gitdir_name
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    return worktree, gitdir, main_git
+
+
+def test_state_dir_inside_a_linked_worktrees_shared_git_is_refused(tmp_path):
+    """#74 review: the worktree's `commondir` names the main repository's .git."""
+    worktree, _, main_git = _linked_worktree(tmp_path)
+    with pytest.raises(UnsafeStatePathError):
+        state_root(worktree, str(main_git / "whetstone"))
+    assert not (main_git / "whetstone").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows drops trailing spaces in names")
+def test_a_gitdir_with_a_trailing_space_is_protected_as_written(tmp_path):
+    worktree, gitdir, _ = _linked_worktree(tmp_path, "wt ")
+    with pytest.raises(UnsafeStatePathError):
+        state_root(worktree, str(gitdir / "whetstone"))
+
+
+def test_a_malformed_gitfile_does_not_end_the_run(tmp_path):
+    (tmp_path / ".git").write_text("gitdir: bad\x00path\n", encoding="utf-8")
+    assert state_root(tmp_path, ".whetstone-state").is_dir()
+
+
+def test_a_case_alias_of_git_is_refused_where_the_volume_ignores_case(tmp_path):
+    (tmp_path / ".git").mkdir()
+    if not (tmp_path / ".GIT").exists():
+        pytest.skip("case-sensitive volume: .GIT is a different directory here")
+    with pytest.raises(UnsafeStatePathError):
+        state_root(tmp_path, ".GIT/whetstone")
+
+
+def test_a_state_folder_inside_the_project_is_still_allowed(tmp_path):
+    assert state_root(tmp_path, ".whetstone-state").is_dir()
+
+
+def test_the_default_state_root_is_outside_the_project_and_allowed(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    project = tmp_path / "proj"
+    project.mkdir()
+    assert state_root(project, None).is_dir()
+
+
 def test_state_dir_pointing_at_a_file_is_a_named_error(tmp_path):
     target = tmp_path / "state"
     target.write_text("not a directory", encoding="utf-8")
