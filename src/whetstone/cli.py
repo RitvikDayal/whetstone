@@ -124,9 +124,7 @@ _DispositionArgument = typer.Argument(..., help="What to do with it.")
 # it does, not a usage error, so this callback handles it and exits 0.
 def _print_version(value: bool) -> None:
     if value:
-        from importlib.metadata import version
-
-        console.print(f"whetstone {version('whetstone-cli')}")
+        console.print(f"whetstone {__version__}")
         raise typer.Exit(code=0)
 
 
