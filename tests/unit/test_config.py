@@ -1050,6 +1050,7 @@ _DEAD_PATTERNS = [
     "./secrets.env",
     "C:/repo/secrets.env",
     "C:\\repo\\secrets.env",
+    "C:",
     " secrets.env",
     "#secrets.env",
     "",
@@ -1097,6 +1098,7 @@ def test_a_negation_in_never_touch_is_refused(tmp_path, pattern):
         "\\(x\\)",
         "\\{a\\}",
         "a\\ b",
+        "a:notes",
     ],
 )
 def test_ordinary_patterns_still_load(tmp_path, pattern):

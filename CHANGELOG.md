@@ -32,7 +32,9 @@ and everything below 1.0 may break without a major bump.
 
 - **`budget.ceiling.usd_per_run` bounds the run, not each lens.** Both
   built-in model-driven lenses now spend from one budget the runner owns, so
-  together they can no longer spend twice the ceiling (#43). A third-party pack
+  once recorded spend reaches the ceiling, no later stage of either starts
+  (#43). A stage is charged when it finishes, so a run can end above the
+  ceiling by up to one stage's cost. A third-party pack
   shares it only if it parents its `Budget` to `RunContext.run_budget`.
 - **Boundary patterns that can match nothing are refused at load.** `./x`,
   absolute paths, `..`, backslash separators, stray whitespace, a leading `#`,

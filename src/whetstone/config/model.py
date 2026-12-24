@@ -101,7 +101,8 @@ def _pattern_problem(pattern: str, field: str) -> str | None:
         return "starts with `#`, which is read as a comment (escape it as `\\#`)"
     if field == "never_touch" and pattern.startswith("!"):
         return "is a negation, which protects nothing and can unprotect an earlier entry"
-    if re.match(r"[A-Za-z]:", pattern) or pattern.startswith("//") or pattern == "/":
+    # `C:/x` is absolute; `a:notes` is a legal relative name on POSIX.
+    if re.match(r"[A-Za-z]:([\\/]|$)", pattern) or pattern.startswith("//") or pattern == "/":
         return "is absolute; patterns are relative to the project root"
     if pattern.startswith("./"):
         return "starts with `./`, which never matches; drop the `./`"

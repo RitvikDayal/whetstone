@@ -204,6 +204,14 @@ def create_app(
                         "Nothing bounds how many runs are started. Each run is "
                         "bounded; the total is not."
                     ),
+                    (
+                        "A stage is charged when it finishes, so a run can end "
+                        "above the ceiling by up to one stage's cost."
+                    ),
+                    (
+                        "A third-party lens pack is bounded only if it charges "
+                        "the run's budget; Whetstone cannot see its calls."
+                    ),
                 )
                 if caveat is not None
             ],
