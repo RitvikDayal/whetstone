@@ -261,7 +261,7 @@ def _fixed(overlaps, tmp_path):
     check = Check("/", "#a", "#b", "why")
     calls = []
 
-    def fake(origin, chk, viewport, shot_path):
+    def fake(origin, chk, viewport, shot_path, session=None):
         from whetstone.lenses.rendered_ui.capture import Measurement
 
         area = overlaps[len(calls)]
@@ -827,7 +827,7 @@ def _staged_page(monkeypatch, boxes):
             return boxes.pop(0)
 
     @contextmanager
-    def fake_rendered(_url, viewport=None):
+    def fake_rendered(_url, viewport=None, session=None):
         yield _Page()
 
     monkeypatch.setattr(capture_module, "rendered", fake_rendered)
@@ -878,7 +878,7 @@ def test_a_withdrawn_screenshot_is_not_cited_when_the_unlink_fails(
 
     calls = {"n": 0}
 
-    def moving(origin, chk, viewport, shot_path):
+    def moving(origin, chk, viewport, shot_path, session=None):
         from whetstone.lenses.rendered_ui.capture import Measurement
 
         calls["n"] += 1
@@ -915,7 +915,7 @@ def test_a_selector_missing_on_the_second_render_is_reported(monkeypatch, tmp_pa
 
     check = Check("/x", "#a", "#b", "y")
 
-    def half_blind(origin, chk, viewport, shot_path):
+    def half_blind(origin, chk, viewport, shot_path, session=None):
         if shot_path is not None:
             shot_path.write_bytes(b"png")
             # Both found, genuinely apart: a clean measurement.
@@ -943,7 +943,7 @@ def test_both_renders_finding_both_selectors_stays_silent(monkeypatch, tmp_path)
 
     check = Check("/x", "#a", "#b", "y")
 
-    def apart(origin, chk, viewport, shot_path):
+    def apart(origin, chk, viewport, shot_path, session=None):
         if shot_path is not None:
             shot_path.write_bytes(b"png")
         return Measurement(
@@ -1034,7 +1034,7 @@ def test_duplicate_viewports_do_not_share_one_screenshot_path(monkeypatch, tmp_p
     # First pass over the viewport reproduces; second is sub-floor and discards.
     check, calls, fake = _fixed([500.0, 500.0, 1.0, 1.0], tmp_path)
 
-    def writing_fake(origin, chk, viewport, shot_path):
+    def writing_fake(origin, chk, viewport, shot_path, session=None):
         # The real `measure_one` WRITES the image, and `capture()` cites the
         # file rather than the path it asked for -- so a fake that never wrote
         # one would have the screenshot come back None and the collision this
@@ -1301,7 +1301,7 @@ def test_a_discarded_check_removes_its_screenshot(monkeypatch, tmp_path):
 
     check, calls, fake = _fixed([500.0, 0.0], tmp_path)
 
-    def writing(origin, chk, viewport, shot_path):
+    def writing(origin, chk, viewport, shot_path, session=None):
         if shot_path is not None:
             shot_path.write_bytes(b"png")
         return fake(origin, chk, viewport, shot_path)
