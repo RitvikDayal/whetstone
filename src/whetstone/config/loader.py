@@ -347,9 +347,8 @@ def _redact(text: str, resolved: dict[str, str]) -> str:
     """
     spellings: dict[str, str] = {}
     for value, reference in resolved.items():
-        spellings[value] = reference
-        # repr() quotes the value; strip the delimiters and keep the escaping.
-        spellings.setdefault(repr(value)[1:-1], reference)
+        for spelling in _repr_spellings(value):
+            spellings.setdefault(spelling, reference)
     for spelling in sorted(spellings, key=len, reverse=True):
         text = text.replace(spelling, spellings[spelling])
     # Exact replacement cannot catch a value Pydantic ELIDED. Past ~50
@@ -358,9 +357,25 @@ def _redact(text: str, resolved: dict[str, str]) -> str:
     # each end. The split point is a Pydantic internal, so sweep for surviving
     # runs instead of hard-coding it.
     for value, reference in resolved.items():
-        text = _scrub_runs(text, value, reference)
-        text = _scrub_runs(text, repr(value)[1:-1], reference)
+        for spelling in _repr_spellings(value):
+            text = _scrub_runs(text, spelling, reference)
     return text
+
+
+def _repr_spellings(value: str) -> tuple[str, ...]:
+    """The raw value and every way repr() can escape it inside a longer string.
+
+    repr() picks its quote from the WHOLE string it renders, so a value holding
+    `'` is written `\\'` inside a pattern that also holds `"`, and plain
+    otherwise. With short runs between the quotes, neither form shares eight
+    characters with the other (PR #76 review).
+    """
+    return (
+        value,
+        repr(value)[1:-1],
+        repr(value + '"')[1:-2],
+        repr(value + "'")[1:-2],
+    )
 
 
 # Below this, a shared run is more likely to be a coincidence than a leak, and

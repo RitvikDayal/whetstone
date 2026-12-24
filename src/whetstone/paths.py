@@ -209,8 +209,12 @@ def ensure_state_dir(root: Path) -> Path:
     existing file at the state path surfaced as a bare `FileExistsError`
     (issue #7) -- the `StateDirError` that `_make_dir` already produces for the
     same condition in `_state_root`.
+
+    The caller may hold a configured `state_dir`, which can carry a resolved
+    `${env:...}` value, and this function cannot tell. So the message names no
+    source and elides the path, the same as for a known override (#73).
     """
-    _make_dir(root, None)
+    _make_dir(root, "<unknown>", source="the state directory")
     return root
 
 
@@ -352,11 +356,11 @@ def _unexpanded_variable(
     return pattern.search(expanded)
 
 
-def _make_dir(root: Path, override: str | None) -> None:
+def _make_dir(root: Path, override: str | None, *, source: str | None = None) -> None:
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        message = _state_dir_message(root, override, exc)
+        message = _state_dir_message(root, override, exc, source)
     else:
         return
     # Raised OUTSIDE the `except` block on purpose, matching config/loader.py.
@@ -370,11 +374,13 @@ def _make_dir(root: Path, override: str | None) -> None:
     raise StateDirError(message)
 
 
-def _state_dir_message(root: Path, override: str | None, exc: OSError) -> str:
+def _state_dir_message(
+    root: Path, override: str | None, exc: OSError, source: str | None = None
+) -> str:
     # `state_dir: {override}` used to be interpolated here, and the blocker and
     # the resolved root are both derived from it, so all three are elided
     # together when there is an override behind them.
-    source = (
+    source = source or (
         "`state_dir` in whetstone.yaml"
         if override is not None
         else "the default state directory"
