@@ -102,6 +102,21 @@ def _non_string_key(value: object) -> tuple[object] | None:
     return None
 
 
+# A note rides the skip channel -- the only one a lens has to the user -- but
+# it is not work left undone: the stage ran and this is what it said. Surfaces
+# split on this marker so a note never reads as "not everything was checked".
+NOTE_MARKER = " reported (not a skip) -- "
+
+
+def split_notes(skips: Iterator[str] | tuple[str, ...] | list[str]) -> tuple[list[str], list[str]]:
+    """(skips, notes) from one recorded list, order kept within each."""
+    real: list[str] = []
+    notes: list[str] = []
+    for skip in skips:
+        (notes if NOTE_MARKER in skip else real).append(skip)
+    return real, notes
+
+
 def _require_text(owner: str, field_name: str, value: object) -> None:
     """Refuse anything that is not non-blank, storable text.
 

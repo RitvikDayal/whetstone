@@ -43,8 +43,8 @@ export default function App() {
 
   if (!token) {
     return (
-      <main>
-        <h1>Whetstone</h1>
+      <main className="app">
+        <h1 className="pad">Whetstone</h1>
         <div className="banner banner-alarm">
           <strong>No session token.</strong> This page was opened without one,
           or in a tab that never had one. Start the control plane again with{' '}
@@ -56,9 +56,15 @@ export default function App() {
   }
 
   return (
-    <main>
-      <header>
-        <h1>Whetstone</h1>
+    <main className={tab === 'findings' ? 'app app-split' : 'app'}>
+      <header className="topbar">
+        <h1>
+          <svg className="mark" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 17 L13 5 L21 5 L11 17 Z" />
+            <path className="spark" d="M17 17 h4 M19 15 v4" />
+          </svg>
+          Whetstone
+        </h1>
         <nav>
           {TABS.map((name) => (
             <button
@@ -74,6 +80,11 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <span className="topbar-run muted">
+          {queue?.run
+            ? `last run ${queue.run.finished ? queue.run.status : 'did not finish'} · ${queue.run.new} new`
+            : 'no run yet'}
+        </span>
       </header>
 
       {error && <div className="banner banner-alarm">{error}</div>}
@@ -87,16 +98,20 @@ export default function App() {
             onDecided={refresh}
           />
         ) : (
-          <p className="muted">Reading the queue&hellip;</p>
+          <p className="muted pad">Reading the queue&hellip;</p>
         ))}
 
-      {tab === 'run' && <Run token={token} onFinished={refresh} />}
+      {tab !== 'findings' && (
+        <div className="page">
+          {tab === 'run' && <Run token={token} onFinished={refresh} />}
 
-      {tab === 'trust' &&
-        (trust ? <Trust rows={trust} /> : <p className="muted">Reading&hellip;</p>)}
+          {tab === 'trust' &&
+            (trust ? <Trust rows={trust} /> : <p className="muted">Reading&hellip;</p>)}
 
-      {tab === 'cost' &&
-        (cost ? <Cost view={cost} /> : <p className="muted">Reading&hellip;</p>)}
+          {tab === 'cost' &&
+            (cost ? <Cost view={cost} /> : <p className="muted">Reading&hellip;</p>)}
+        </div>
+      )}
     </main>
   )
 }

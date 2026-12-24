@@ -18,15 +18,10 @@ running a real command; where it does not, the test is about a refusal.
 from __future__ import annotations
 
 import re
-import subprocess
-import uuid
 from pathlib import Path
 
 import pytest
 
-from conftest import (
-    build_is_expected as _build_is_expected,
-)
 from conftest import docker_expected, docker_works, needs_docker
 from whetstone._subprocess import ShellResult
 from whetstone.lenses.base import RunContext
@@ -432,7 +427,7 @@ def test_the_prompt_teaches_the_form_that_can_reach_absence():
     [_TEST_COMMAND, f"{_TEST_COMMAND} --lf"],
     ids=["plain", "cache-dependent"],
 )
-def test_the_controller_runs_the_artifact_inside_a_container(declared, ctx, tmp_path):
+def test_the_controller_runs_the_artifact_inside_a_container(declared, ctx, sandbox_image):
     """THE ONE THAT PROVES THE CHAIN: artifact written, container run, report
     parsed, verdict taken from the exit code, worktree left clean.
 
@@ -451,29 +446,9 @@ def test_the_controller_runs_the_artifact_inside_a_container(declared, ctx, tmp_
     exists to prevent -- so the isolation has to be a cache DIRECTORY the
     sandbox owns, not a disabled plugin.
     """
-    context = tmp_path / "img"
-    context.mkdir()
-    (context / "Dockerfile").write_text(
-        "FROM python:3.11-slim\nRUN pip install --no-cache-dir pytest\n",
-        encoding="utf-8",
-    )
-    # A unique tag: a shared runner can have two of these in flight, and a
-    # fixed one makes them clobber each other's image.
-    tag = f"whetstone-test-sandbox:{uuid.uuid4().hex[:12]}"
-    built = subprocess.run(
-        ["docker", "build", "-q", "-t", tag, str(context)],
-        capture_output=True,
-        timeout=900,
-    )
-    if built.returncode != 0:
-        detail = built.stderr.decode("utf-8", "replace")[-300:]
-        # A FAILED BUILD IS NOT A SKIP where the build is expected to work.
-        # `docker_works()` only says the daemon answered, so a registry outage,
-        # a proxy or a rate limit would otherwise skip the only test that
-        # proves the chain -- and the Linux leg would still report success.
-        if _build_is_expected():
-            pytest.fail(f"the sandbox image failed to build on a Linux CI leg: {detail}")
-        pytest.skip(f"could not build the test image: {detail!r}")
+    # The image comes from the shared session fixture, which also removes it:
+    # built here per test, every run left a tag behind.
+    tag = sandbox_image
 
     provider = _FakeProvider(
         _ok(_payload(artifact={"kind": "pytest", "content": _PASSES}))

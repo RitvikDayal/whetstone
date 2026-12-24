@@ -1,70 +1,136 @@
-# Whetstone
+<p align="center">
+  <img src="docs/images/mark.svg" width="56" alt="">
+</p>
 
-Evidence-gated project improvement. Point it at a repository and it finds real,
-evidence-backed issues — in the code and in the running app — then reports them,
-proposes fixes, or opens a pull request, within limits you configure per issue type.
+<h1 align="center">Whetstone</h1>
 
-It never merges and it never deploys.
+<p align="center">
+  <strong>Finds bugs, proves each one by running it, and fixes it with a test as the receipt.</strong><br>
+  Local-first. Sandboxed. Never pushes, never merges, never deploys.
+</p>
 
-**Status: pre-release, and the honest version is below under
-[Known limitations](#known-limitations).** The evidence pipeline — hunt,
-reproduce in a container, falsify in a separate process, grade — has been run
-against real defects in real repositories, and each of the three lenses has
-been driven end to end by hand at least once.
+<p align="center">
+  <a href="https://pypi.org/project/whetstone-cli/"><img src="https://img.shields.io/pypi/v/whetstone-cli" alt="PyPI"></a>
+  <a href="https://github.com/RitvikDayal/whetstone/actions/workflows/ci.yml"><img src="https://github.com/RitvikDayal/whetstone/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-blue" alt="AGPL-3.0"></a>
+</p>
 
-What CI shows is narrower than that, and worth stating plainly: the suite
-passes on Ubuntu and Windows across Python 3.11 and 3.12, with the
-container-backed reproduce and writer tests running only on the Linux legs,
-where a Docker daemon exists. A green matrix is evidence that the suite passed
-with those documented skips — not that all three lenses ran end to end on every
-leg.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ui-dark.png">
+  <img src="docs/images/ui-light.png" alt="The Whetstone control plane: a list of proven bugs on the left; on the right, the selected bug's expected and actual behaviour, the failing test that proves it, the falsifier's best argument against it, and a verified fix as a diff.">
+</picture>
 
-What is not settled is how *reproducible* the falsifier's judgement is. Read the
-limitations before you rely on a grade.
+Most AI code tools give you an opinion: "this looks like a bug". Whetstone gives you
+evidence. Every bug it reports comes with a test that **fails on your code right now**,
+run inside a locked-down container. A second model then tries to argue it away, and
+only what survives gets an **A**. Ask it to fix one, and the fix is kept only if the
+failing test starts passing **and** a new regression test fails without the fix.
+
+| | AI code reviewers | Static analysis + AI autofix | **Whetstone** |
+|---|---|---|---|
+| Proves a bug by running it | no | no | **yes, in a no-network container** |
+| Fix verified by a test that fails without it | no | rescan only | **yes** |
+| Tries to refute its own findings | no | no | **yes, a separate falsifier** |
+| Runs on your machine, on your code as it is now | rarely | some | **yes, uncommitted edits included** |
+| Hard spend cap per run | no | n/a | **yes** |
+| Touches your checkout or pushes | some do | some do | **never** |
+
+## Try it in two minutes
+
+You need Python 3.11+, [Claude Code](https://docs.anthropic.com/en/docs/claude-code) signed in
+(Whetstone drives the `claude` CLI), and Docker running.
+
+```bash
+pipx install "whetstone-cli[ui]"      # or: uv tool install "whetstone-cli[ui]"
+whetstone demo                         # a small shop project with three planted bugs
+cd whetstone-demo
+whetstone run                          # hunt for bugs and prove each one  (about 80 s, $0.25)
+whetstone ui                           # the queue, the proof, and a Fix it button
+```
+
+`whetstone demo` creates a git repository whose tests all pass and whose code has three
+real bugs, and builds the sandbox image the reproductions run in.
+
+The hunt is a model reading code, so it can miss things: on the demo it usually proves the
+`paginate` and `clamp` bugs and misses the discount one. That is what `debug` is for.
+When you already know what is broken, describe it and skip the hunt:
+
+```bash
+whetstone debug "discounted(100, 10) returns 110, not 90" --where catalog.py --fix
+```
+
+<p align="center">
+  <img src="docs/images/debug-fix.svg" alt="Terminal output of whetstone debug --fix: the bug is reproduced in the sandbox and graded A, then a one-line fix and a regression test are written, verified, and kept as a local branch, for under three cents.">
+</p>
+
+In the UI, **Fix it** does the same from the finding you are reading, and shows the
+verified diff:
+
+<p align="center">
+  <img src="docs/images/ui-fix.png" width="720" alt="The Fix section of a finding in the Whetstone UI: a verified fix, its summary, the local branch it was kept on, and the diff that changes end = start + per_page + 1 to end = start + per_page, plus a new regression test.">
+</p>
+
+## How it works
+
+```mermaid
+flowchart LR
+    H["hunt<br/>a model reads the code<br/>from several angles"] --> R["reproduce<br/>a pytest that must fail,<br/>run in a sandbox"]
+    R --> F["falsify<br/>a separate model<br/>tries to refute it"]
+    F --> G{"grade"}
+    G -->|"A: reproduced + survived"| Q["your queue"]
+    G -->|"D: refuted"| K["kept, marked killed"]
+    Q --> X["fix<br/>in a throwaway worktree"]
+    X --> V{"verify"}
+    V -->|"repro now passes and<br/>new test fails without fix"| B["local branch<br/>+ patch"]
+```
+
+- **The grade comes from what happened, not what the model said.** The controller runs
+  the reproduction itself, in a container with no network, no capabilities and only a
+  copy of your project mounted. A model's confidence is recorded and never used.
+- **Findings you rejected stay rejected.** Decisions survive re-runs, and a finding
+  already in the queue is not paid for twice.
+- **Spend is capped.** `budget.ceiling.usd_per_run` bounds the whole run; every stage's
+  cost is recorded and shown.
+- **Your files are never written.** Reproductions run on a snapshot, fixes in a
+  throwaway git worktree. A verified fix is a local branch named `whetstone/fix-<id>`;
+  pushing it is yours to do.
+- **SARIF out.** `whetstone report --format sarif` puts findings on your pull requests
+  as code-scanning annotations.
 
 ## Install
 
 ```bash
-pip install whetstone-cli          # or: uv tool install whetstone-cli
+pipx install "whetstone-cli[ui]"          # the CLI and the local web UI
+pipx install "whetstone-cli[ui,browser]"  # plus the rendered-ui lens (then: playwright install chromium)
+pip install whetstone-cli                 # the bare CLI, e.g. for hygiene checks in CI
 ```
+
+Then, in your own project:
+
+```bash
+whetstone init      # asks a few questions and verifies every answer by running it
+whetstone doctor    # re-checks the config against reality: git, Docker, the sandbox, the model
+```
+
+Reproductions need a sandbox image with your test runner in it. `whetstone demo` shows
+the smallest one (`FROM python:3.12-slim` plus `pip install pytest`); for your project,
+use an image that can run your test suite with no network.
 
 From a checkout, for development:
 
 ```bash
 git clone https://github.com/RitvikDayal/whetstone
 cd whetstone
-uv sync --all-groups
-```
-
-The command is `whetstone`. Two capabilities are **extras** rather than
-dependencies, because installing Whetstone to run `hygiene` in CI should cost
-neither a Chromium download nor a web server:
-
-| Extra | What it adds | Cost of not having it |
-|---|---|---|
-| `browser` | The `rendered-ui` lens (Playwright) | The lens reports it could not run, and names the command that fixes it. It never silently finds nothing. |
-| `ui` | `whetstone ui`, the local control plane | The command refuses with a sentence naming the extra, rather than a `ModuleNotFoundError`. |
-
-```bash
 uv sync --all-groups --all-extras
-uv run playwright install chromium
+npm --prefix src/whetstone/ui ci && npm --prefix src/whetstone/ui run build
 ```
-
-The control plane also needs its front-end built, which is a separate thing and
-fails separately:
-
-```bash
-npm --prefix src/whetstone/ui ci
-npm --prefix src/whetstone/ui run build
-```
-
-A release wheel carries that bundle already; a checkout does not.
 
 ## Commands
 
-All ten are real.
+
 
 ```bash
+whetstone demo      # create a sample project with planted bugs, to try it on
 whetstone init      # interactive setup; verifies every answer by running it
 whetstone doctor    # re-verifies the config against reality
 whetstone run       # find issues
@@ -81,7 +147,11 @@ whetstone version   # print the installed version
 
 A local page showing the same queue `whetstone findings` prints, in the same
 order, with the same verdicts -- one projection feeds both, and a test drives a
-real browser to check the terminal and the DOM agree.
+real browser to check the terminal and the DOM agree. Select a finding to see its
+proof: expected against actual, the reproduction test, the falsifier's strongest
+argument against it, and what it cost. **Fix it** writes and verifies a fix
+without leaving the page, and shows the diff. `j`/`k` move through the list and
+`/` filters it.
 
 It binds `127.0.0.1` and requires a per-session token on every API call.
 **Localhost is not a security boundary:** any page in your browser can reach a
@@ -261,6 +331,14 @@ lenses:
 The browser is pinned to that origin by scheme, host and port — not by prefix —
 and the origin is re-checked before every measurement, so a page that redirects
 cannot be reported as evidence about your app.
+
+## Status
+
+Pre-1.0. The evidence pipeline -- hunt, reproduce in a container, falsify in a separate
+process, grade -- has been run against real defects in real repositories, and each lens
+has been driven end to end. CI runs the suite on Ubuntu and Windows across Python 3.11
+and 3.12; the container-backed tests run only on the Linux legs, where Docker exists.
+Read [Known limitations](#known-limitations) before relying on a single grade.
 
 ## Known limitations
 

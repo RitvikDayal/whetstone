@@ -47,10 +47,11 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from ._subprocess import run_shell
+from ._subprocess import run_argv, run_shell
 from .config.model import WhetstoneConfig
 from .errors import UnsafeStatePathError
 from .paths import assert_not_cloud_synced
+from .sandbox import availability
 
 # `dev` is deliberately absent: it starts a long-running server and doctor must
 # not launch one. M2's browser lens verifies it by booting it with a readiness
@@ -154,6 +155,8 @@ def run_doctor(
     results: list[CheckResult] = [
         _check_git(project_root),
         _check_state_path(state_root),
+        _check_model(cfg),
+        _check_sandbox(cfg, project_root),
     ]
 
     for label in _VERIFIABLE_COMMANDS:
@@ -203,6 +206,57 @@ def _check_git(project_root: Path) -> CheckResult:
     if not (project_root / ".git").exists():
         return CheckResult("git", False, f"{project_root} is not a git repository.")
     return CheckResult("git", True, "repository detected.")
+
+
+# Lenses that call a model. Named here rather than asked of the pack, because
+# doctor must answer before any pack is loaded.
+_MODEL_LENSES = ("code-defects", "rendered-ui")
+
+
+def _enabled(cfg: WhetstoneConfig, name: str) -> bool:
+    lens = cfg.lenses.get(name)
+    return lens is not None and lens.enabled
+
+
+def _check_model(cfg: WhetstoneConfig) -> CheckResult:
+    using = [name for name in _MODEL_LENSES if _enabled(cfg, name)]
+    if not using:
+        return CheckResult("model", True, "no model-driven lens is enabled.", True)
+    found = shutil.which("claude")
+    if found is None:
+        return CheckResult(
+            "model",
+            False,
+            f"{', '.join(using)} drive the `claude` CLI, which is not on PATH. "
+            "Install Claude Code and sign in: "
+            "https://docs.anthropic.com/en/docs/claude-code",
+        )
+    return CheckResult("model", True, f"`claude` found at {found}.")
+
+
+def _check_sandbox(cfg: WhetstoneConfig, project_root: Path) -> CheckResult:
+    """Whether reproductions can run: Docker answers AND the image exists.
+
+    `sandbox.availability` checks the daemon, not the image -- a missing image
+    surfaced only as a container that would not start, mid-run, after the hunt
+    had been paid for.
+    """
+    if not _enabled(cfg, "code-defects"):
+        return CheckResult("sandbox", True, "code-defects is not enabled.", True)
+    image = cfg.lenses["code-defects"].options.get("sandbox_image")
+    blocked = availability(image if isinstance(image, str) else None)
+    if blocked is not None:
+        return CheckResult("sandbox", False, blocked.reason)
+    probe = run_argv(["docker", "image", "inspect", str(image)], cwd=project_root, timeout=60)
+    if probe.returncode != 0:
+        return CheckResult(
+            "sandbox",
+            False,
+            f"Docker is running, but the image {image!r} does not exist. Build an "
+            "image that can run your test command with no network, and tag it "
+            f"{image!r}.",
+        )
+    return CheckResult("sandbox", True, f"Docker is running and {image!r} exists.")
 
 
 def _check_state_path(state_root: Path) -> CheckResult:

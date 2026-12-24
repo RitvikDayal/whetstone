@@ -1682,3 +1682,19 @@ def test_report_refuses_an_unknown_format(tmp_path):
     _write_config(tmp_path)
     result = runner.invoke(app, ["report", "--path", str(tmp_path), "--format", "pdf"])
     assert result.exit_code == 1
+
+
+def test_progress_spinners_are_ascii_so_a_cp1252_console_can_print_them():
+    """Rich's default spinner is braille, and printing it to a cp1252 console
+    raised UnicodeEncodeError and ended `whetstone debug` mid-run."""
+    import re
+    from pathlib import Path
+
+    from rich.spinner import SPINNERS
+
+    import whetstone.cli as cli
+
+    frames = SPINNERS[cli._SPINNER]["frames"]
+    assert all(frame.isascii() for frame in frames), frames
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"console\.status\((?![^)]*_SPINNER)", source)

@@ -701,3 +701,112 @@ def test_a_complete_line_that_is_not_json_ends_the_stream_with_an_error(tmp_path
     assert len(collected) == 1
     assert collected[0]["kind"] == "error"
     assert "unreadable event" in collected[0]["error"]
+
+
+# --- fixing from the browser ----------------------------------------------------
+
+
+def _fake_fix(seconds: float = 0.0):
+    from whetstone.fixing import FixOutcome
+
+    def fake(conn, cfg, project_root, root, finding, **_kwargs):
+        time.sleep(seconds)
+        return FixOutcome(
+            finding_id=finding.id,
+            implemented=True,
+            verified=True,
+            reasons=["verified: stub"],
+            summary="changed one line",
+            branch=f"whetstone/fix-{finding.id}",
+        )
+
+    return fake
+
+
+def test_a_fix_streams_its_outcome_and_ends(live, monkeypatch):
+    import whetstone.fixing as fixing
+
+    monkeypatch.setattr(fixing, "fix_finding", _fake_fix())
+    base, token, project = live
+    finding_id = _first_id(project)
+    status, body = _call(
+        f"{base}/api/findings/{finding_id}/fix", token=token, payload={}, method="POST"
+    )
+    assert status == 200, body
+    events = _read_stream(f"{base}/api/runs/{body['ticket']}/events", token)
+    kinds = [e["kind"] for e in events]
+    assert kinds[0] == "fix_started" and kinds[-1] == "fix_finished", kinds
+    assert events[-1]["outcome"]["verified"] is True
+    assert events[-1]["outcome"]["finding_id"] == finding_id
+
+
+def test_a_long_fix_keeps_the_stream_alive_with_progress(live, monkeypatch):
+    import whetstone.fixing as fixing
+
+    monkeypatch.setattr(fixing, "fix_finding", _fake_fix(0.5))
+    monkeypatch.setattr(runs_module, "_HEARTBEAT_SECONDS", 0.05)
+    base, token, project = live
+    status, body = _call(
+        f"{base}/api/findings/{_first_id(project)}/fix", token=token, payload={}, method="POST"
+    )
+    assert status == 200, body
+    kinds = [e["kind"] for e in _read_stream(f"{base}/api/runs/{body['ticket']}/events", token)]
+    assert "progress" in kinds and kinds[-1] == "fix_finished", kinds
+
+
+def test_a_fix_is_refused_while_the_cli_holds_the_lock(live):
+    base, token, project = live
+    with run_lock(project / ".state"):
+        status, body = _call(
+            f"{base}/api/findings/{_first_id(project)}/fix", token=token, payload={}, method="POST"
+        )
+    assert status == 409, body
+
+
+def test_fixing_a_finding_that_does_not_exist_is_a_404(live):
+    base, token, _project = live
+    status, body = _call(f"{base}/api/findings/nope/fix", token=token, payload={}, method="POST")
+    assert status == 404 and "nope" in body["error"]
+
+
+def test_a_refused_fix_ends_the_stream_with_its_reason(live):
+    # The real fix_finding: these seeded findings have no executed
+    # reproduction, so it refuses before spending anything.
+    base, token, project = live
+    status, body = _call(
+        f"{base}/api/findings/{_first_id(project)}/fix", token=token, payload={}, method="POST"
+    )
+    assert status == 200, body
+    events = _read_stream(f"{base}/api/runs/{body['ticket']}/events", token)
+    assert events[-1]["kind"] == "error", events
+    assert "reproduction" in events[-1]["error"]
+
+
+def test_recorded_fixes_come_back_with_their_patch(live):
+    base, token, project = live
+    finding_id = _first_id(project)
+    fixes = project / ".state" / "fixes"
+    fixes.mkdir(parents=True)
+    (fixes / "fix-a.patch").write_bytes(b"--- a/x\n+++ b/x\n-old\n+new\n")
+    (fixes / "fix-a.json").write_text(
+        json.dumps(
+            {"finding_id": finding_id, "verified": True, "patch": str(fixes / "fix-a.patch")}
+        ),
+        encoding="utf-8",
+    )
+    outside = project / "elsewhere.patch"
+    outside.write_text("secret", encoding="utf-8")
+    (fixes / "fix-b.json").write_text(
+        json.dumps({"finding_id": finding_id, "verified": False, "patch": str(outside)}),
+        encoding="utf-8",
+    )
+    (fixes / "fix-c.json").write_text("{not json", encoding="utf-8")
+    (fixes / "fix-d.json").write_text(json.dumps({"finding_id": "other"}), encoding="utf-8")
+
+    status, body = _call(f"{base}/api/findings/{finding_id}/fixes", token=token)
+    assert status == 200
+    by_verified = {r["verified"]: r for r in body}
+    assert len(body) == 2
+    assert by_verified[True]["patch_text"].endswith("+new\n")
+    # A patch path pointing outside the fixes directory is never read.
+    assert by_verified[False]["patch_text"] is None

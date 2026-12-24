@@ -55,8 +55,8 @@ docker_expected = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def sandbox_image(tmp_path_factory) -> str:
+@pytest.fixture(scope="session")
+def sandbox_image(tmp_path_factory):
     """A built pytest-capable image, or a skip with a reason.
 
     Shared because `test_verify.py` needed the same thing and reached for a tag
@@ -90,7 +90,11 @@ def sandbox_image(tmp_path_factory) -> str:
         if build_is_expected():
             pytest.fail(f"the sandbox image failed to build on a Linux CI leg: {detail}")
         pytest.skip(f"could not build the test image: {detail!r}")
-    return tag
+    # ONE BUILD PER SESSION, removed at the end. Built per test and never
+    # removed, it left a new tag behind for every test that used it: 1010 of
+    # them on one development machine.
+    yield tag
+    subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, timeout=120)
 
 
 def build_is_expected() -> bool:

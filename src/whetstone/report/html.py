@@ -139,6 +139,13 @@ _TEMPLATE = """\
   </div>
   {% endif %}
 
+  {% if run and run.notes %}
+  <details class="notes">
+    <summary>Notes from the model ({{ run.notes|length }})</summary>
+    <ul>{% for note in run.notes %}<li>{{ note }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+
   {% if not findings %}
     {% if run and run.finished %}
     <p class="empty">No open findings.</p>

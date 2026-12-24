@@ -45,6 +45,7 @@ from ...errors import GitError, LensError, WhetstoneError
 from ...severity import Severity
 from ...worktree import snapshot
 from ..base import (
+    NOTE_MARKER,
     Candidate,
     Evidence,
     EvidenceKind,
@@ -205,7 +206,7 @@ class CodeDefectsPack:
             # has to the user, and losing the reason an empty hunt gives would
             # put an honest "I read it and found nothing" back where it is
             # indistinguishable from a stage that declined.
-            ctx.skip(f"code-defects: hunt reported (not a skip) -- {note}")
+            ctx.skip(f"code-defects: hunt{NOTE_MARKER}{note}")
 
         carried = self._carried(ctx, result.candidates)
         if self.test_command is None and carried:

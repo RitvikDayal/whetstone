@@ -22,6 +22,8 @@ export interface Finding {
   graded: boolean
   first_seen_run: string
   last_seen_run: string
+  /** Free-form JSON written by the lens. Read through `evidence.ts` only. */
+  evidence: unknown
 }
 
 export interface RunView {
@@ -33,6 +35,8 @@ export interface RunView {
   new: number
   seen: number
   skips: string[]
+  /** What a stage said while doing its job -- not a gap in what was checked. */
+  notes: string[]
   lens_count: number | null
 }
 
@@ -133,6 +137,28 @@ export type RunEvent =
       seen: number
       skips: string[]
     }
+  | { kind: 'error'; error: string }
+
+/** One recorded fix attempt, as `fixing.list_fixes` returns it. */
+export interface FixRecord {
+  finding_id: string
+  implemented: boolean
+  verified: boolean
+  reasons: string[]
+  summary: string | null
+  changed_files: string[]
+  branch: string | null
+  commit: string | null
+  patch: string | null
+  patch_text: string | null
+  cost_usd: number
+  recorded_at: string
+}
+
+export type FixEvent =
+  | { kind: 'fix_started'; finding_id: string }
+  | { kind: 'progress'; elapsed: number }
+  | { kind: 'fix_finished'; outcome: Omit<FixRecord, 'patch_text' | 'recorded_at'> }
   | { kind: 'error'; error: string }
 
 export const DISPOSITIONS = [
