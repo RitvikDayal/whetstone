@@ -30,6 +30,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from ...errors import WhetstoneError
@@ -375,32 +376,23 @@ class Page:
 
 
 @contextmanager
-def rendered(
-    url: str, *, viewport: tuple[int, int] = (1280, 800)
-) -> Iterator[Page]:
-    """A page at *url*, at *viewport*, pinned to that URL's origin.
-
-    Headless, and the browser is closed whatever happens -- a leaked Chromium
-    holds a profile directory and, on a shared runner, several hundred megabytes.
-    """
+def _driver() -> Iterator[Any]:
+    """One Playwright driver session. Sync Playwright allows one per thread."""
     blocked = _missing_package()
     if blocked is not None:
         raise BrowserError(blocked)
 
     from playwright.sync_api import sync_playwright
 
-    # Before the session: a malformed URL should not pay for a driver start.
-    origin = Origin.parse(url)
-    width, height = viewport
     with contextlib.ExitStack() as stack:
         try:
             # STARTING THE DRIVER CAN FAIL ON ITS OWN, and `availability()`
             # already proves it -- that function wraps this identical call in
             # `except Exception` and turns the failure into a reason. The probe
-            # `pack._collect` runs happens ONCE per run, while a crawl enters a
-            # new session per render, so a session that dies later was covered
-            # by nothing. ExitStack rather than a bare `with`, so the entry is
-            # inside the guard and teardown still happens on every path.
+            # `pack._collect` runs happens ONCE per run, while a session can be
+            # started later and die on its own, which was covered by nothing.
+            # ExitStack rather than a bare `with`, so the entry is inside the
+            # guard and teardown still happens on every path.
             play = stack.enter_context(sync_playwright())
         except Exception as exc:  # noqa: BLE001 - driver errors share no base
             raise BrowserError(
@@ -408,22 +400,103 @@ def rendered(
                 f"{type(exc).__name__}: {exc}. Nothing was rendered."
             ) from exc
         # The binary half, inside the one session this function opens. Calling
-        # `availability()` here instead would open a second one per page.
+        # `availability()` here instead would open a second one.
         blocked = _missing_binary(play)
         if blocked is not None:
             raise BrowserError(blocked)
-        try:
-            browser = play.chromium.launch(headless=True)
-        except Exception as exc:  # noqa: BLE001 - driver errors share no base
-            # THE BINARY BEING PRESENT IS NOT THE BINARY STARTING. A runner
-            # with a sandbox it cannot use, a missing shared library, or no
-            # writable profile directory passes `_missing_binary` and fails
-            # here -- and the lens then died with a traceback rather than
-            # telling the user their environment cannot run a browser.
-            raise BrowserError(
-                f"the browser could not be started: {type(exc).__name__}: "
-                f"{exc}. Nothing was rendered."
-            ) from exc
+        yield play
+
+
+def _launch(play: Any, stack: contextlib.ExitStack) -> Any:
+    """A headless Chromium on *play*, closed when *stack* unwinds."""
+    try:
+        browser = play.chromium.launch(headless=True)
+    except Exception as exc:  # noqa: BLE001 - driver errors share no base
+        # THE BINARY BEING PRESENT IS NOT THE BINARY STARTING. A runner with a
+        # sandbox it cannot use, a missing shared library, or no writable
+        # profile directory passes `_missing_binary` and fails here -- and the
+        # lens then died with a traceback rather than telling the user their
+        # environment cannot run a browser.
+        raise BrowserError(
+            f"the browser could not be started: {type(exc).__name__}: "
+            f"{exc}. Nothing was rendered."
+        ) from exc
+    # SUPPRESSED: this runs while a BrowserError from the body may be
+    # unwinding, and an exception raised during unwinding REPLACES the one in
+    # flight. The caller turns BrowserError into a skip a user can read; a
+    # TargetClosedError from teardown would escape that handler and end the
+    # check in a traceback. Losing the close is a leaked process on an already
+    # failing path -- losing the diagnosis is losing the run.
+    stack.callback(_quiet_close, browser)
+    return browser
+
+
+def _quiet_close(browser: Any) -> None:
+    with contextlib.suppress(Exception):
+        browser.close()
+
+
+class BrowserSession:
+    """One Chromium for many renders, launched on first use (#42).
+
+    Each render still gets its own browser CONTEXT, which is what makes a
+    second render a fresh layout rather than a second read of one page: no
+    shared cache, storage or page state. A separate PROCESS per render bought
+    nothing more and cost a driver start and a Chromium launch every time.
+    A browser that died is relaunched on the next render, so one crash costs
+    one check rather than the rest of the run.
+    """
+
+    def __init__(self) -> None:
+        self._stack = contextlib.ExitStack()
+        self._play: Any = None
+        self._browser: Any = None
+        self.launches = 0
+
+    def browser(self) -> Any:
+        if self._play is None:
+            self._play = self._stack.enter_context(_driver())
+        if self._browser is None or not self._browser.is_connected():
+            self._browser = _launch(self._play, self._stack)
+            self.launches += 1
+        return self._browser
+
+    def close(self) -> None:
+        self._stack.close()
+
+    def __enter__(self) -> BrowserSession:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+@contextmanager
+def rendered(
+    url: str,
+    *,
+    viewport: tuple[int, int] = (1280, 800),
+    session: BrowserSession | None = None,
+) -> Iterator[Page]:
+    """A page at *url*, at *viewport*, pinned to that URL's origin.
+
+    In its own browser context, on *session*'s browser, or on a browser of its
+    own when there is no session. Headless, and whatever this opened is closed
+    whatever happens -- a leaked Chromium holds a profile directory and, on a
+    shared runner, several hundred megabytes.
+    """
+    if session is None:
+        blocked = _missing_package()
+        if blocked is not None:
+            raise BrowserError(blocked)
+    # Before the session: a malformed URL should not pay for a driver start.
+    origin = Origin.parse(url)
+    width, height = viewport
+    with contextlib.ExitStack() as stack:
+        if session is None:
+            browser = _launch(stack.enter_context(_driver()), stack)
+        else:
+            browser = session.browser()
         context = None
         try:
             try:
@@ -432,10 +505,9 @@ def rendered(
                 )
                 page = context.new_page()
             except Exception as exc:  # noqa: BLE001 - driver errors share no base
-                # A browser
-                # that dies between launch and here, or a driver that rejects
-                # the context options, raised past the boundary every other
-                # call in this module now respects.
+                # A browser that dies between launch and here, or a driver that
+                # rejects the context options, raised past the boundary every
+                # other call in this module respects.
                 raise BrowserError(
                     f"the browser started but no page could be opened at "
                     f"{width}x{height}: {type(exc).__name__}: {exc}"
@@ -444,22 +516,12 @@ def rendered(
             wrapped.goto(url)
             yield wrapped
         finally:
-            # CONTEXT FIRST, then the browser. Closing the browser alone leaves
-            # the context's connection work in flight, and Playwright's sync
+            # The context is closed here; the browser by whoever launched it.
+            # CONTEXT BEFORE BROWSER: closing the browser alone leaves the
+            # context's connection work in flight, and Playwright's sync
             # wrapper then prints "Task was destroyed but it is pending" and a
             # TargetClosedError on interpreter shutdown -- on a PASSING run.
-            # Noise on a green run is how people learn to stop reading output,
-            # which is the same failure as a skip that fires every time.
+            # Suppressed for the reason `_launch` gives.
             if context is not None:
                 with contextlib.suppress(Exception):
                     context.close()
-            # SUPPRESSED FOR THE SAME REASON, and it matters more here. This
-            # runs while a BrowserError from the body is unwinding, and an
-            # exception raised in `finally` REPLACES the one in flight. The
-            # caller catches BrowserError and turns it into a skip a user can
-            # read; a TargetClosedError from teardown escapes that handler
-            # instead, so a check would end in a traceback rather than a
-            # reason. Losing the close is a leaked process, and it is already
-            # the failing path -- losing the diagnosis is losing the run.
-            with contextlib.suppress(Exception):
-                browser.close()
