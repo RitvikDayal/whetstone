@@ -216,7 +216,10 @@ test must fail with the fix reverted and pass with it. A verified fix is kept as
 a local branch `whetstone/fix-<id>` and a patch under the state directory. Your
 checkout is never written to, and nothing is pushed.
 
-`debug` checks for a test command and a sandbox before its first model call.
+`debug` runs its reproduction on a throwaway snapshot of your checkout as it is
+now, uncommitted and untracked files included, so the bug you see is the one
+reproduced and your files are never written to. It needs a git repository, and
+checks for a test command and a sandbox before its first model call.
 `fix` also needs an executed reproduction, and replays it at HEAD before the
 fix is written: if the bug does not show there, it stops without spending
 anything on a fix. With `debug --fix`, the reproduction has already been paid

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from whetstone.errors import GitError
-from whetstone.worktree import worktree
+from whetstone.worktree import snapshot, worktree
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -247,3 +247,46 @@ def test_the_worktree_lives_outside_the_checkout(repo):
     with worktree(repo, "main", run_id="r1") as tree:
         assert repo.resolve() not in tree.resolve().parents
         assert tree.resolve() != repo.resolve()
+
+
+# --- snapshot: the checkout as it is now (#71) ------------------------------------
+
+
+def test_a_snapshot_carries_uncommitted_and_untracked_files_but_not_ignored_ones(repo):
+    (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    (repo / "app.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (repo / "new.py").write_text("NEW = 1\n", encoding="utf-8")
+    (repo / "noise.log").write_text("ignored\n", encoding="utf-8")
+
+    with snapshot(repo, run_id="snap1") as tree:
+        assert "a - b" in (tree / "app.py").read_text(encoding="utf-8")
+        assert (tree / "new.py").read_text(encoding="utf-8") == "NEW = 1\n"
+        assert not (tree / "noise.log").exists()
+    assert not tree.exists()
+
+
+def test_a_snapshot_never_touches_the_index_the_files_or_the_refs(repo):
+    (repo / "app.py").write_text("def add(a, b):\n    return 0\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    (repo / "app.py").write_text("def add(a, b):\n    return 1\n", encoding="utf-8")
+    (repo / "untracked.py").write_text("U = 1\n", encoding="utf-8")
+    before = (
+        _tracked_state(repo),
+        _git(repo, "diff", "--cached"),
+        _git(repo, "stash", "list"),
+        _git(repo, "for-each-ref"),
+    )
+
+    with snapshot(repo, run_id="snap2") as tree:
+        (tree / "app.py").write_text("clobbered\n", encoding="utf-8")
+        (tree / "untracked.py").unlink()
+
+    after = (
+        _tracked_state(repo),
+        _git(repo, "diff", "--cached"),
+        _git(repo, "stash", "list"),
+        _git(repo, "for-each-ref"),
+    )
+    assert after == before
+    assert (repo / "app.py").read_text(encoding="utf-8").endswith("return 1\n")
+    assert (repo / "untracked.py").is_file()

@@ -36,6 +36,12 @@ and everything below 1.0 may break without a major bump.
 
 ### Fixed
 
+- **`debug` no longer runs its reproduction on your checkout.** The
+  model-written test ran writable against the live files, and anything it
+  changed stayed changed. It now runs on a throwaway snapshot that includes
+  uncommitted and untracked files, built through a copy of the index so your
+  index, stash and refs are untouched. `debug` now needs a git repository
+  (#71).
 - **`budget.ceiling.usd_per_run` bounds the run, not each lens.** Both
   built-in model-driven lenses now spend from one budget the runner owns, so
   once recorded spend reaches the ceiling, no later stage of either starts

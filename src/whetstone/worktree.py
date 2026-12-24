@@ -69,7 +69,9 @@ def _hooks_override() -> list[str]:
     return ["-c", f"core.hooksPath={_empty_hooks_dir()}"]
 
 
-def _git(root: Path, args: list[str], *, check: bool = True) -> str | None:
+def _git(
+    root: Path, args: list[str], *, check: bool = True, env: dict[str, str] | None = None
+) -> str | None:
     """Run git in *root*, hardened, and return stdout.
 
     `run_argv`-style: a list, never a flattened string. Flattening means the
@@ -82,7 +84,7 @@ def _git(root: Path, args: list[str], *, check: bool = True) -> str | None:
             ["git", "--no-optional-locks", *_HARDENING, *_hooks_override(),
              *args],
             cwd=root,
-            env=_git_env(),
+            env={**_git_env(), **(env or {})},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -172,6 +174,37 @@ def worktree(repo: Path, base_ref: str, *, run_id: str) -> Iterator[Path]:
         yield tree
     finally:
         _remove(repo, tree, parent, branch)
+
+
+@contextmanager
+def snapshot(repo: Path, *, run_id: str) -> Iterator[Path]:
+    """A worktree of the checkout AS IT IS NOW, removed when the block exits (#71).
+
+    HEAD plus uncommitted edits and untracked, non-ignored files: a reported
+    bug may live in any of them. Built through a copy of the index, so the
+    user's index, stash, refs and files are untouched; only unreferenced
+    objects are added to the object store, which `git gc` collects.
+    """
+    repo = repo.resolve()
+    _require_a_usable_repo(repo, "HEAD")
+    scratch = Path(tempfile.mkdtemp(prefix=f"whetstone-index-{run_id}-"))
+    index = scratch / "index"
+    try:
+        real = Path(_git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))
+        if real.is_file():
+            # A copy keeps the stat cache, so `add -A` rehashes only what changed.
+            shutil.copyfile(real, index)
+        env = {"GIT_INDEX_FILE": str(index)}
+        _git(repo, ["add", "-A", "--", "."], env=env)
+        tree = _git(repo, ["write-tree"], env=env)
+        commit = _git(repo, [
+            "-c", "user.name=whetstone", "-c", "user.email=whetstone@localhost",
+            "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", "whetstone snapshot", tree,
+        ])
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    with worktree(repo, commit, run_id=run_id) as tree_path:
+        yield tree_path
 
 
 def _remove(repo: Path, tree: Path, parent: Path, branch: str) -> None:
