@@ -16,6 +16,7 @@ from .budget import Budget
 from .config.model import BoundariesConfig, LensConfig, WhetstoneConfig
 from .errors import WhetstoneError
 from .lenses.base import (
+    NOTE_MARKER,
     LensPack,
     LensRuntime,
     LensScope,
@@ -445,6 +446,17 @@ def execute_run(
         plan.append((name, lens_cfg, pack))
 
     file_scoped = [name for name, _, _ in plan if scopes[name] is LensScope.file]
+    if changed_only and file_scoped and get_last_run(conn) is None:
+        # A first run has nothing to be incremental against. Scoping it to a
+        # diff checks almost nothing on a clean branch, and on a repository
+        # with no base branch it cannot start at all -- the first thing a new
+        # user types would fail or find nothing.
+        changed_only = False
+        skips.append(
+            f"scope{NOTE_MARKER}this is the first run on this project, so every "
+            "tracked file was swept. Later runs check only what changed since "
+            f"{cfg.project.forge.base_branch!r}; pass --full to sweep again."
+        )
     if file_scoped:
         # Raises GitError on no merge base or undecodable tracked paths inside
         # the boundaries. Deliberately left to propagate rather than swallowed

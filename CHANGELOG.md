@@ -7,6 +7,25 @@ and everything below 1.0 may break without a major bump.
 
 ### Added
 
+- **A redesigned control plane.** `whetstone ui` is now a list-and-detail
+  workspace. Each finding shows its proof: expected against actual, the
+  reproduction test that ran in the sandbox, the falsifier's strongest argument
+  against it, and what proving it cost. `j`/`k` move, `/` filters, and it
+  follows the system's light or dark theme.
+- **Fix it, from the browser.** `POST /api/findings/<id>/fix` runs the same
+  `fix_finding` as `whetstone fix`, under the same run lock, and streams its
+  progress. Every recorded attempt comes back with its diff
+  (`GET /api/findings/<id>/fixes`). A finding that a fix moves out of the queue
+  stays on screen with its result.
+- **`whetstone demo`.** Creates a small git repository whose tests pass and
+  whose code has three real bugs, and builds the sandbox image for it. The
+  shortest path from install to a proven, fixed bug.
+- **`doctor` checks the model and the sandbox.** It now fails, before any run is
+  paid for, when the `claude` CLI is missing, when Docker is not answering, or
+  when the configured sandbox image does not exist.
+- **`debug` and `fix` show their work.** Progress while each step runs, expected
+  against actual once the bug reproduces, and the verified diff itself.
+
 - **`whetstone debug "<what>" --where <file[:line]>`.** A bug you already know
   about goes straight to a controller-executed reproduction, skipping the hunt.
   Graded A only if the bug happened. `--fix` chains into a fix.
@@ -19,6 +38,15 @@ and everything below 1.0 may break without a major bump.
   Killed and rejected findings are left out.
 
 ### Changed
+
+- **The first run on a project sweeps every file.** Scoping it to the diff from
+  the base branch checked almost nothing on a clean branch, and on a repository
+  without that branch it refused to start, so `whetstone demo` followed by
+  `whetstone run` failed. Later runs still check only what changed.
+- **Notes from the model are no longer listed as unchecked work.** What a hunt
+  said while doing its job used to appear under "Not everything was checked";
+  it now has its own collapsed section in the UI and the HTML report, and a
+  one-line count in the terminal.
 
 - **rendered-ui starts one browser per capture run, not one per render.**
   Every render still gets its own browser context, so the second pass is
@@ -39,6 +67,13 @@ and everything below 1.0 may break without a major bump.
   defect is now confirmed with a lowered `severity_adjustment`.
 
 ### Fixed
+
+- **Progress spinners are ASCII.** Rich's default spinner is braille, which a
+  cp1252 console cannot encode, so the first progress line would have ended
+  `debug` with a UnicodeEncodeError.
+- **The test suite stopped leaking Docker images.** The sandbox image fixture
+  built a new tag for every test and never removed it; it is now built once per
+  session and removed at the end.
 
 - **Reproductions no longer run on your checkout.** In both `run` and
   `debug`, the model-written test ran writable against the live files, and

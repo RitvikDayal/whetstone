@@ -18,6 +18,7 @@ from .doctor import run_doctor
 from .errors import ReportError, WhetstoneError
 from .grade import Grade
 from .initialize.wizard import run_wizard
+from .lenses.base import NOTE_MARKER, split_notes
 from .paths import state_root
 from .queue.dispositions import Disposition
 from .queue.dispositions import apply as apply_disposition
@@ -39,6 +40,14 @@ from .store.findings import FindingState, list_findings
 # Escaped rather than deleted: a subject that silently loses characters is a
 # subject the reader cannot match against their own file.
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _shown(text: str) -> str:
+    """*text* made printable AND encodable by this console. File contents and
+    model prose can hold any character; a cp1252 console raises on one it
+    cannot encode, mid-output. The artifacts on disk keep the original."""
+    encoding = console.encoding or "utf-8"
+    return _printable(text).encode(encoding, "replace").decode(encoding)
 
 
 def _printable(text: str) -> str:
@@ -182,6 +191,32 @@ def version() -> None:
     console.print(f"whetstone {__version__}")
 
 
+_DemoDirArgument = typer.Argument(
+    Path("whetstone-demo"), help="Where to create it. Must be new or empty."
+)
+_NoImageOption = typer.Option(False, "--no-image", help="Do not build the sandbox image.")
+
+
+@app.command()
+def demo(directory: Path = _DemoDirArgument, no_image: bool = _NoImageOption) -> None:
+    """Create a small project with three real bugs, to try Whetstone on."""
+    from .demo import create
+
+    try:
+        lines = create(directory.resolve(), build_image=not no_image)
+    except WhetstoneError as exc:
+        console.print(f"[red]{escape(_printable(str(exc)))}[/red]")
+        raise typer.Exit(code=1) from exc
+    for line in lines:
+        console.print(escape(_printable(line)), soft_wrap=True)
+    console.print(
+        f"\nNext:\n  cd {escape(_printable(_quoted(str(directory))))}\n"
+        "  whetstone run          [dim]# find the bugs and prove each one[/dim]\n"
+        '  whetstone debug "discounted(100, 10) returns 110, not 90" --where catalog.py --fix\n'
+        "  whetstone ui           [dim]# the queue, the proof, the fixes[/dim]"
+    )
+
+
 @app.command(name="init")
 def init_command(
     path: Path = _PathOption,
@@ -279,9 +314,10 @@ def run(
         f"[bold]{result.new} new[/bold], {result.seen} already known "
         f"- tier {result.tier} - {result.file_count} {files} in scope"
     )
-    if result.skips:
+    skips, notes = split_notes(result.skips)
+    if skips:
         console.print("\n[yellow]Not everything was checked:[/yellow]")
-        for skip in result.skips:
+        for skip in skips:
             # markup=False: a skip is TEXT, and Rich reads a bracket in it
             # as a style tag. `[/checkout @ 1280x800]` parses as a CLOSING
             # tag and raises MarkupError, losing a completed run at the
@@ -289,6 +325,13 @@ def run(
             # turning the one instruction that fixes the problem into a
             # wrong one. Found by running the built wheel.
             console.print(f"  - {_printable(skip)}", markup=False)
+    if notes:
+        console.print("\n[dim]Notes:[/dim]")
+        for note in notes:
+            # One line each; the full text is in `whetstone ui` and the report.
+            text = _printable(note.split(NOTE_MARKER, 1)[-1])
+            short = text[:150] + ("..." if len(text) > 150 else "")
+            console.print(f"  - {short}", markup=False, style="dim")
 
     if result.lens_count == 0:
         raise typer.Exit(code=1)
@@ -495,20 +538,91 @@ def decide(
     )
 
 
+_FIXING = "Writing a fix in a throwaway worktree, and verifying it..."
+
+
+def _working(message: str):
+    """A spinner for a long step. `line` is - \\ | /: Rich's default is
+    braille, which a cp1252 console cannot encode, and the UnicodeEncodeError
+    ends the command mid-run."""
+    return console.status(message, spinner=_SPINNER)
+
+
+_SPINNER = "line"
+
+
+def _quoted(path: str) -> str:
+    """*path* as one shell argument in POSIX shells, cmd and PowerShell alike."""
+    return f'"{path}"' if any(c.isspace() for c in path) else path
+
+
+def _home(path: object) -> str:
+    """*path* with the home directory shown as `~`: shorter, and a screenshot
+    of the output does not carry the user's account name."""
+    try:
+        return str(Path("~") / Path(str(path)).relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def _print_proof(evidence: dict) -> None:
+    """Expected against actual, when the reproduction recorded them."""
+    data = evidence.get("data") if isinstance(evidence, dict) else None
+    repro = (data or {}).get("reproduction") or {}
+    payload = repro.get("payload") if isinstance(repro, dict) else None
+    if not isinstance(payload, dict):
+        return
+    for label, key in (("expected", "expected"), ("actually", "actual")):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            style = "red" if key == "actual" else "dim"
+            text = escape(_shown(value))
+            console.print(f"  [{style}]{label:<9}[/{style}]{text}", highlight=False)
+
+
+def _print_patch(path: object, limit: int = 40) -> None:
+    """The diff itself, coloured, when it is short enough to read here."""
+    try:
+        lines = Path(str(path)).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines[:limit]:
+        style = (
+            "bold" if line.startswith(("+++", "---", "diff ", "index "))
+            else "green" if line.startswith("+")
+            else "red" if line.startswith("-")
+            else "cyan" if line.startswith("@@")
+            else None
+        )
+        text = escape(_shown(line))
+        # highlight=False: Rich's repr highlighter would recolour numbers and
+        # names inside the code, drowning the + and - that are the point.
+        console.print(
+            f"[{style}]{text}[/{style}]" if style else text, soft_wrap=True, highlight=False
+        )
+    if len(lines) > limit:
+        console.print(f"[dim]... {len(lines) - limit} more lines in the patch[/dim]")
+
+
 def _print_fix(outcome) -> None:
+    if outcome.summary:
+        console.print(f"\n{escape(_shown(outcome.summary))}", highlight=False)
     for reason in outcome.reasons:
         console.print(f"  - {_printable(reason)}", markup=False)
-    console.print(f"Spent ${outcome.cost_usd:.4f}.")
+    if outcome.verified and outcome.patch:
+        console.print()
+        _print_patch(outcome.patch)
+    console.print(f"\nSpent ${outcome.cost_usd:.4f}.")
     if outcome.verified:
         console.print(
             f"[green]Fix verified.[/green] Branch {escape(outcome.branch)}, "
-            f"patch {escape(str(outcome.patch))}\nNothing was published: "
+            f"patch {escape(_home(outcome.patch))}\nNothing was published: "
             f"pushing the branch and opening a pull request is yours to do."
         )
     elif outcome.implemented:
         console.print(
             f"[yellow]A fix was written and NOT verified.[/yellow] Read it, "
-            f"do not ship it: {escape(str(outcome.patch))}"
+            f"do not ship it: {escape(_home(outcome.patch))}"
         )
     else:
         console.print("[yellow]No fix was written.[/yellow]")
@@ -533,9 +647,10 @@ def debug(
     try:
         cfg, project_root, root = _load(path.resolve())
         with run_lock(root), contextlib.closing(connect(root)) as conn:
-            row, skips = report_bug(
-                conn, cfg, project_root, root, what=what, where=where, scenario=scenario
-            )
+            with _working("Reproducing it in the sandbox..."):
+                row, skips = report_bug(
+                    conn, cfg, project_root, root, what=what, where=where, scenario=scenario
+                )
             for skip in skips:
                 console.print(f"  - {_printable(skip)}", markup=False)
             console.print(
@@ -544,8 +659,12 @@ def debug(
             )
             if row.grade != str(Grade.A):
                 raise typer.Exit(code=1)
+            # Only once the controller has reproduced it: before that, expected
+            # and actual are the model's claim, not something that happened.
+            _print_proof(row.evidence)
             if fix:
-                outcome = fix_finding(conn, cfg, project_root, root, row)
+                with _working(_FIXING):
+                    outcome = fix_finding(conn, cfg, project_root, root, row)
                 _print_fix(outcome)
                 if not outcome.verified:
                     raise typer.Exit(code=1)
@@ -577,7 +696,8 @@ def fix_command(
                 f"fixing [bold]{escape(_printable(row.subject))}[/bold] - "
                 f"{escape(_printable(row.title[:70]))}"
             )
-            outcome = fix_finding(conn, cfg, project_root, root, row)
+            with _working(_FIXING):
+                outcome = fix_finding(conn, cfg, project_root, root, row)
     except WhetstoneError as exc:
         console.print(f"[red]{escape(_printable(str(exc)))}[/red]")
         raise typer.Exit(code=1) from exc

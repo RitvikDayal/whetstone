@@ -471,4 +471,47 @@ def _write_state(root: Path, name: str, text: str) -> Path:
     return target
 
 
-__all__ = ["FixError", "FixOutcome", "fix_finding", "report_bug"]
+# A patch bigger than this is shown truncated; the file on disk is whole.
+_PATCH_PREVIEW_BYTES = 200_000
+
+
+def list_fixes(root: Path, finding_id: str) -> list[dict[str, Any]]:
+    """Every recorded fix attempt for *finding_id*, newest first, with its patch.
+
+    Read from `state_root/fixes`, which only `_write_state` writes. A record
+    that does not parse is skipped rather than failing the list: one bad file
+    must not hide every other attempt.
+    """
+    directory = root / "fixes"
+    if not directory.is_dir():
+        return []
+    records = []
+    for path in directory.glob("*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("finding_id") != finding_id:
+            continue
+        record["recorded_at"] = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat()
+        record["patch_text"] = _patch_text(directory, record.get("patch"))
+        records.append(record)
+    records.sort(key=lambda r: r["recorded_at"], reverse=True)
+    return records
+
+
+def _patch_text(directory: Path, patch: object) -> str | None:
+    # Only a file inside the fixes directory: the record names its patch, and
+    # a path read out of a file is not trusted to stay where it was written.
+    if not isinstance(patch, str):
+        return None
+    path = Path(patch).resolve()
+    if path.parent != directory.resolve() or not path.is_file():
+        return None
+    with path.open("rb") as handle:
+        data = handle.read(_PATCH_PREVIEW_BYTES + 1)
+    text = data[:_PATCH_PREVIEW_BYTES].decode("utf-8", errors="replace")
+    return text + ("\n... (truncated)" if len(data) > _PATCH_PREVIEW_BYTES else "")
+
+
+__all__ = ["FixError", "FixOutcome", "fix_finding", "list_fixes", "report_bug"]

@@ -33,6 +33,7 @@ from ...budget import Budget, BudgetedProvider, write_cost_record
 from ...errors import WhetstoneError
 from ...severity import Severity
 from ..base import (
+    NOTE_MARKER,
     Candidate,
     Evidence,
     EvidenceKind,
@@ -307,7 +308,7 @@ class RenderedUiPack:
         for reason in proposal.skips:
             ctx.skip(f"rendered-ui: {reason}")
         for note in proposal.notes:
-            ctx.skip(f"rendered-ui: drive reported (not a skip) -- {note}")
+            ctx.skip(f"rendered-ui: drive{NOTE_MARKER}{note}")
 
         if not proposal.checks:
             return []

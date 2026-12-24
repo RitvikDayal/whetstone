@@ -1682,3 +1682,26 @@ def test_every_lens_in_a_run_is_handed_the_same_run_budget(tmp_path, monkeypatch
     first, second = _BudgetWitness.seen
     assert first is not None and first is second
     assert first.ceiling_usd == 0.25
+
+
+def test_the_first_run_sweeps_everything_and_later_runs_scope_to_the_diff(
+    tmp_path, monkeypatch
+):
+    """A first run scoped to a diff checks nothing on a clean branch, and on a
+    repository with no base branch it cannot start -- `whetstone demo` then
+    `whetstone run` failed exactly like that."""
+    asked: list[bool] = []
+
+    def _resolve(*_args, changed_only, **_kwargs):
+        asked.append(changed_only)
+        return (Path("a"),)
+
+    monkeypatch.setattr("whetstone.runner.resolve_files", _resolve)
+    register(_Stub())
+    conn = connect(tmp_path)
+    first = execute_run(conn, _cfg(stub={}), tmp_path, tmp_path, tier="quick", changed_only=True)
+    execute_run(conn, _cfg(stub={}), tmp_path, tmp_path, tier="quick", changed_only=True)
+    assert asked == [False, True]
+    assert any("first run on this project" in s for s in first.skips), first.skips
+    scope = conn.execute("SELECT scope_mode FROM runs ORDER BY started_at").fetchall()
+    assert [row[0] for row in scope] == ["full", "changed"]

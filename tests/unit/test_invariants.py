@@ -156,6 +156,9 @@ _ALLOWED_WRITE_CALLS = {
     ("initialize/wizard.py", "os.fdopen"): (1,
         "wraps the descriptor the wizard opened with O_NOFOLLOW two lines "
         "above, which is that module's local form of the same check"),
+    ("demo.py", "path.write_bytes"): (1,
+        "creates the sample project inside a directory `create` has just "
+        "checked is new or empty -- there is no project, config or boundary yet"),
     ("budget.py", "path.write_text"): (1,
         "the cost ledger, at a path built from the run id and the LENS NAME "
         "under state_root. It moved here from lenses/code_defects/pack.py so "

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from .config.model import WhetstoneConfig
+from .lenses.base import split_notes
 from .queue.autonomy import earned_level
 from .queue.decisions import acceptance_rate
 from .runner import RunResult, get_last_run
@@ -128,6 +129,7 @@ def run_result_view(run: RunResult | None) -> dict[str, Any] | None:
     """
     if run is None:
         return None
+    skips, notes = split_notes(run.skips)
     return {
         "run_id": run.run_id,
         "tier": run.tier,
@@ -138,7 +140,9 @@ def run_result_view(run: RunResult | None) -> dict[str, Any] | None:
         "finished": run.finished,
         "new": run.new,
         "seen": run.seen,
-        "skips": list(run.skips),
+        "skips": skips,
+        # What a stage reported while doing its job. Not a gap in coverage.
+        "notes": notes,
         "lens_count": run.lens_count,
     }
 

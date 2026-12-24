@@ -471,3 +471,19 @@ def test_starting_a_run_parks_its_ticket_before_anything_can_lose_it(served):
             assert parked and len(parked) == 32
         finally:
             browser.close()
+
+
+@needs_browser
+@needs_bundle
+def test_a_finding_the_filter_hides_is_not_called_departed(page):
+    """Filtering out the selected finding once showed it anyway, under a
+    banner saying a fix or a decision had moved it out of the queue."""
+    rendered, problems, _base, _token = page
+
+    rendered.locator("li.finding", has_text="divide by zero").locator("button").click()
+    rendered.fill("#finding-search", "session token")
+    rendered.wait_for_timeout(300)
+
+    assert rendered.locator(".departed").count() == 0
+    assert "session token never expires" in rendered.locator(".pane-detail h2").inner_text()
+    assert problems == []
