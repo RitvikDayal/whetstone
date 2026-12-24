@@ -49,9 +49,10 @@ The regression test:
   list is clipped by slicing, so a test on a list exactly one page long passes
   against the buggy code too.
 - **Trace it against the original code before you return.** In `notes`, write
-  what the UNFIXED code returns for your test's input and which assertion that
-  fails. If you cannot name the failing assertion, the test does not guard the
-  fix: change the input until you can.
+  what the UNFIXED code does with your test's input (the value it returns, or
+  the exception it raises) and how that makes the test fail. If you cannot say
+  how it fails, the test does not guard the fix: change the input until you
+  can.
 - Put it where the project already keeps tests. If there is no test directory,
   say so in `notes` and put it beside the file you changed.
 - One test, asserting the corrected behaviour. Not a suite.
