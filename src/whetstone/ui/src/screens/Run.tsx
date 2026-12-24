@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError, apiGet, apiPost, streamEvents } from '../session'
 import type { ConfigView, RunEvent } from '../types'
 
-// THE CEILING IS SHOWN WITH WHAT IT DOES NOT BOUND. `usd_per_run` is enforced
-// per LENS (issue #43), `calls_per_day` is accepted and not enforced at all,
-// and nothing bounds how many runs are started. A CLI user typing `whetstone
+// THE CEILING IS SHOWN WITH WHAT IT DOES NOT BOUND. `calls_per_day` is
+// accepted and not enforced at all, and nothing bounds how many runs are
+// started. A CLI user typing `whetstone
 // run` has friction that limits the last one in practice; a button does not.
 // The server returns those caveats as data so this screen cannot render the
 // number without them.

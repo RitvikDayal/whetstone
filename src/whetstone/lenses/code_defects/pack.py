@@ -174,7 +174,7 @@ class CodeDefectsPack:
             ctx.skip(f"code-defects: {exc} No stage of this lens ran.")
             return []
 
-        budget = Budget(ceiling_usd=self.ceiling_usd)
+        budget = Budget(ceiling_usd=self.ceiling_usd, parent=ctx.run_budget)
         self._report_budget_gaps(ctx)
         budgeted = BudgetedProvider(provider, budget, subject="(hunt)")
 

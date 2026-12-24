@@ -89,6 +89,10 @@ class Budget:
     # is enforced against a number that is short by an unknown amount.
     unmeasured_calls: int = 0
     _ledger: list[StageCost] = field(default_factory=list, repr=False)
+    # The run's budget when this one is a single lens's share of it (#43).
+    # Every spend is charged to both, and either ceiling stops the next stage,
+    # so two lenses cannot together spend more than `usd_per_run`.
+    parent: Budget | None = field(default=None, repr=False)
 
     @property
     def ledger(self) -> tuple[StageCost, ...]:
@@ -115,6 +119,8 @@ class Budget:
                 source=usage.source,
             )
         )
+        if self.parent is not None:
+            self.parent.spend(usage, stage=stage, subject=subject)
 
     def remaining(self) -> float | None:
         """Dollars left, or None when there is no dollar ceiling.
@@ -123,9 +129,15 @@ class Budget:
         a negative "remaining" reads as a credit in the one sentence a user sees
         when the run stops.
         """
-        if self.ceiling_usd is None:
-            return None
-        return max(0.0, self.ceiling_usd - self.spent_usd)
+        mine = (
+            None
+            if self.ceiling_usd is None
+            else max(0.0, self.ceiling_usd - self.spent_usd)
+        )
+        run = None if self.parent is None else self.parent.remaining()
+        if mine is None or run is None:
+            return run if mine is None else mine
+        return min(mine, run)
 
     def remaining_calls(self) -> int | None:
         if self.ceiling_calls is None:
@@ -153,7 +165,7 @@ class Budget:
                 f"the run budget is exhausted: {self.calls} of {self.ceiling_calls} "
                 f"permitted model calls have been made."
             )
-        return None
+        return None if self.parent is None else self.parent.reason()
 
 
 class BudgetedProvider:

@@ -30,6 +30,18 @@ and everything below 1.0 may break without a major bump.
 
 ### Fixed
 
+- **`budget.ceiling.usd_per_run` bounds the run, not each lens.** Every
+  model-driven lens now spends from one budget the runner owns, so two enabled
+  lenses can no longer together spend twice the ceiling (#43).
+- **Boundary patterns that can match nothing are refused at load.** `./x`,
+  absolute paths, `..`, backslash separators, stray whitespace, a leading `#`,
+  and a `!` negation in `never_touch` all validated and then protected or
+  scanned nothing (#10).
+- **`connect()` no longer prints a state path it cannot vouch for.** It may be
+  holding a configured `state_dir`, so its error elides the path (#73).
+- **A finding's stored path follows the latest run.** A finding first seen on
+  Windows kept `src\app.py` forever, and mixed separators sorted
+  inconsistently in `findings` (#6).
 - **`connect()` reports a state path that is a file as `StateDirError`.** It
   ran `mkdir` itself, so an existing file there escaped as a bare
   `FileExistsError` instead of the message `paths.state_root` already gives

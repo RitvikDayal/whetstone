@@ -837,3 +837,19 @@ def test_two_angles_reporting_one_subject_pay_for_it_once(ctx):
     assert len(found) == 1
     assert provider.stages().count("reproduce") == 1
     assert any("found twice this run" in s for s in ctx.skips)
+
+def test_two_lenses_in_one_run_share_one_ceiling(ctx, monkeypatch):
+    """#43: the second model-driven lens of a run starts from what the first
+    spent. Before, each built a fresh Budget and a run could spend 2x."""
+    _stub_reproduction(monkeypatch, verdict="reproduced", reproduced=True)
+    ctx.run_budget = Budget(ceiling_usd=0.10)
+    _run(_pack(_provider(), ceiling_usd=0.10), ctx)
+    spent_by_first = ctx.run_budget.spent_usd
+    assert spent_by_first >= 0.10
+
+    second = _provider()
+    _run(_pack(second, ceiling_usd=0.10), ctx)
+
+    assert second.stages() == [], "the run was already spent"
+    assert ctx.run_budget.spent_usd == spent_by_first
+    assert any("budget" in skip.lower() for skip in ctx.skips), ctx.skips

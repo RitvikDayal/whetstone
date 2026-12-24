@@ -273,7 +273,7 @@ class RenderedUiPack:
                 f"applied. Only `usd_per_run` bounds this run."
             )
 
-        budget = Budget(ceiling_usd=self.ceiling_usd)
+        budget = Budget(ceiling_usd=self.ceiling_usd, parent=ctx.run_budget)
         # try/finally, the same shape `code-defects` uses and for the same
         # reason: every path out of here has already been charged for the drive
         # stage, and four of them are early returns. Without this the entire
@@ -315,11 +315,9 @@ class RenderedUiPack:
         stop = budget.reason()
         if stop is not None:
             ctx.skip(
-                f"rendered-ui: THIS LENS's ceiling stopped it before anything "
+                f"rendered-ui: the ceiling stopped it before anything "
                 f"was rendered ({stop}). {len(proposal.checks)} proposed checks "
-                f"were not measured. The ceiling is per lens, not per run -- "
-                f"another model-driven lens can still run and spend. See "
-                f"issue #43."
+                f"were not measured."
             )
             return []
 

@@ -179,10 +179,10 @@ def create_app(
     def resolved_config() -> dict[str, Any]:
         """What this run would be held to, read off the loaded config.
 
-        The ceiling is reported WITH the fact that it is per lens rather than
-        per run (issue #43) and that `calls_per_day` is accepted and not
-        enforced. A number rendered without those two sentences is a bound the
-        user believes they have.
+        The ceiling is reported WITH the fact that `calls_per_day` is accepted
+        and not enforced, and that nothing bounds how many runs are started. A
+        number rendered without those two sentences is a bound the user
+        believes they have.
         """
         ceiling = config.budget.ceiling
         return {
@@ -194,12 +194,6 @@ def create_app(
             "caveats": [
                 caveat
                 for caveat in (
-                    (
-                        "`usd_per_run` is enforced PER LENS, not per run, so two "
-                        "enabled lenses can together spend twice it. Issue #43."
-                    )
-                    if ceiling.usd_per_run is not None
-                    else None,
                     (
                         "`calls_per_day` is accepted and NOT enforced -- "
                         "Whetstone keeps no cross-run call accounting."

@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+)
 
 from ..severity import Severity
 
@@ -72,12 +80,58 @@ class EnvironmentConfig(_Strict):
     app: AppConfig = Field(default_factory=AppConfig)
 
 
+# A backslash that escapes nothing gitignore treats as special. In these
+# patterns `\\` is an escape, not a separator, so `src\\app.py` matches nothing.
+_STRAY_BACKSLASH = re.compile(r"\\(?![#!*?\[\]\\ ])")
+
+
+def _pattern_problem(pattern: str, field: str) -> str | None:
+    """Why *pattern* would silently match nothing (or unprotect), or None (#10).
+
+    gitwildmatch accepts every one of these without complaint, so a typo in
+    `never_touch` protected nothing and a typo in `include` scanned nothing and
+    reported clean.
+    """
+    if not pattern.strip():
+        return "is empty"
+    if pattern != pattern.strip():
+        return "has leading or trailing whitespace"
+    if pattern.startswith("#"):
+        return "starts with `#`, which is read as a comment (escape it as `\\#`)"
+    if field == "never_touch" and pattern.startswith("!"):
+        return "is a negation, which protects nothing and can unprotect an earlier entry"
+    if re.match(r"[A-Za-z]:", pattern) or pattern.startswith("//") or pattern == "/":
+        return "is absolute; patterns are relative to the project root"
+    if pattern.startswith("./"):
+        return "starts with `./`, which never matches; drop the `./`"
+    if ".." in pattern.split("/"):
+        return "contains `..`; patterns cannot reach outside the project root"
+    if _STRAY_BACKSLASH.search(pattern):
+        return "contains a backslash, which is an escape here, not a separator; use `/`"
+    return None
+
+
 class BoundariesConfig(_Strict):
     include: list[str] = Field(default_factory=lambda: ["**/*"])
     exclude: list[str] = Field(default_factory=list)
     # never_touch is a WRITE barrier. Files listed here are still analysed and
     # still produce findings; Whetstone may never edit them.
     never_touch: list[str] = Field(default_factory=list)
+
+    @field_validator("include", "exclude", "never_touch")
+    @classmethod
+    def _patterns_can_match(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        problems = [
+            f"{pattern!r} {problem}"
+            for pattern in value
+            if (problem := _pattern_problem(pattern, info.field_name)) is not None
+        ]
+        if problems:
+            raise ValueError(
+                f"boundaries.{info.field_name} has patterns that would silently "
+                "match nothing: " + "; ".join(problems)
+            )
+        return value
 
 
 class ContextConfig(_Strict):
@@ -94,10 +148,8 @@ class ModelConfig(_Strict):
 
 
 class CeilingConfig(_Strict):
-    # ENFORCED PER LENS, not per run, despite the name. Each model-driven pack
-    # builds its own Budget from this value and knows nothing of the others, so
-    # two enabled lenses can together spend twice it. See issue #43; the fix is
-    # one Budget owned by the runner, which moves the LensPack boundary.
+    # One ceiling for the whole run: every model-driven lens spends from the
+    # runner's shared Budget (#43).
     usd_per_run: float | None = None
     # ACCEPTED AND NOT ENFORCED. Whetstone keeps no cross-run accounting, so
     # both packs report this as unenforced rather than silently dropping it.

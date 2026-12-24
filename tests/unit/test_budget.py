@@ -542,3 +542,49 @@ def test_a_tilde_in_a_lens_name_never_survives_into_the_filename(lens):
 
     assert stem.count("~") == 1
     assert stem.split("~")[1] == hashlib.sha256(lens.encode("utf-8")).hexdigest()
+
+# --- a lens's budget is a share of the run's (#43) --------------------------------
+
+
+def test_a_lens_budget_charges_the_run_budget_it_belongs_to():
+    run = Budget(ceiling_usd=1.0)
+    lens = Budget(ceiling_usd=1.0, parent=run)
+    lens.spend(_MEASURED, stage="hunt", subject="a.py")
+
+    assert run.spent_usd == pytest.approx(0.0921)
+    assert run.calls == 1
+    assert [entry.subject for entry in run.ledger] == ["a.py"]
+
+
+def test_the_run_ceiling_stops_a_lens_whose_own_ceiling_is_not_reached():
+    """Two lenses with the same per-run ceiling: the second starts after the
+    first spent it all, and must be stopped by the run, not let off by its
+    own fresh budget."""
+    run = Budget(ceiling_usd=0.10)
+    first = Budget(ceiling_usd=0.10, parent=run)
+    first.spend(_MEASURED)
+    first.spend(_MEASURED)
+    second = Budget(ceiling_usd=0.10, parent=run)
+
+    assert second.spent_usd == 0.0
+    assert second.exhausted()
+    assert "budget.ceiling.usd_per_run" in second.reason()
+    assert second.remaining() == 0.0
+
+
+def test_remaining_is_the_tighter_of_the_lens_and_the_run():
+    run = Budget(ceiling_usd=1.0)
+    run.spend(_MEASURED)
+    assert Budget(ceiling_usd=0.5, parent=run).remaining() == pytest.approx(0.5)
+    assert Budget(ceiling_usd=None, parent=run).remaining() == pytest.approx(0.9079)
+    assert Budget(ceiling_usd=0.5, parent=Budget()).remaining() == pytest.approx(0.5)
+
+
+def test_the_wrapper_refuses_a_lens_once_the_run_is_spent():
+    run = Budget(ceiling_usd=0.05)
+    run.spend(_MEASURED)
+    inner = _FakeProvider()
+    wrapped = BudgetedProvider(inner, Budget(ceiling_usd=0.05, parent=run))
+
+    assert wrapped.run_stage(_request()).ok is False
+    assert inner.calls == 0
