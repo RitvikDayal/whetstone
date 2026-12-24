@@ -3,7 +3,11 @@
 Notable changes, newest first. Versions follow [semantic versioning](https://semver.org),
 and everything below 1.0 may break without a major bump.
 
-## Unreleased
+## 0.2.0 - 2026-12-24
+
+Find, prove and fix from one screen. `whetstone demo` goes from install to a
+verified fix in about two minutes; `whetstone ui` shows each finding's proof
+and fixes it in place; `whetstone debug` takes a bug you already know about.
 
 ### Added
 
