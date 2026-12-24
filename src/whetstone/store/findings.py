@@ -119,11 +119,14 @@ def _refresh(
     the silent-loss failure this store must never produce.
     """
     cursor = conn.execute(
-        "UPDATE findings SET evidence_json = ?, title = ?, detail = ?, "
-        "severity = ?, grade = ?, grade_reason = ?, last_seen_run = ?, "
-        "updated_at = ? WHERE dedupe_key = ?",
+        "UPDATE findings SET evidence_json = ?, subject = ?, title = ?, "
+        "detail = ?, severity = ?, grade = ?, grade_reason = ?, "
+        "last_seen_run = ?, updated_at = ? WHERE dedupe_key = ?",
         (
             candidate.evidence.to_json(),
+            # The latest run's spelling: `dedupe_key` folds `\` and `/`, so a
+            # Windows-first finding would otherwise keep `src\app.py` forever (#6).
+            candidate.subject,
             candidate.title,
             candidate.detail,
             str(candidate.severity),
@@ -270,7 +273,10 @@ def list_findings(
         "   WHEN 'C' THEN 3 WHEN 'D' THEN 4 ELSE 2 END,"
         " CASE severity"
         "   WHEN 'critical' THEN 0 WHEN 'high' THEN 1"
-        "   WHEN 'medium' THEN 2 ELSE 3 END, subject ASC, id ASC",
+        "   WHEN 'medium' THEN 2 ELSE 3 END,"
+        # Separator-folded like `dedupe_key`, so a store holding both
+        # spellings sorts the same on every platform (#6).
+        " REPLACE(subject, '\\', '/') ASC, id ASC",
         params,
     ).fetchall()
     return [_row_to_finding(row) for row in rows]

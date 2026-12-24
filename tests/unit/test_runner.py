@@ -1650,3 +1650,35 @@ def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
     ), "run-3", "2026-12-25T00:00:00+00:00")
     assert n.dedupe_key not in known_findings(conn, "code-defects")
     conn.close()
+
+class _BudgetWitness:
+    """Records the run budget each lens is handed."""
+
+    max_autonomy = 3
+    seen: list = []
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def supports_tier(self, tier: str) -> bool:
+        return True
+
+    def run(self, ctx: RunContext):
+        type(self).seen.append(ctx.run_budget)
+        return
+        yield  # pragma: no cover - unreachable; makes this a generator function
+
+
+def test_every_lens_in_a_run_is_handed_the_same_run_budget(tmp_path, monkeypatch):
+    """#43: one Budget for the run, carrying the configured ceiling."""
+    monkeypatch.setattr("whetstone.runner.resolve_files", lambda *a, **k: ())
+    monkeypatch.setattr(_BudgetWitness, "seen", [])
+    register(_BudgetWitness("first"))
+    register(_BudgetWitness("second"))
+    cfg = _cfg(first={}, second={})
+    cfg.budget.ceiling.usd_per_run = 0.25
+    execute_run(connect(tmp_path), cfg, tmp_path, tmp_path, tier="quick", changed_only=False)
+
+    first, second = _BudgetWitness.seen
+    assert first is not None and first is second
+    assert first.ceiling_usd == 0.25

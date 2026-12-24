@@ -19,6 +19,7 @@ from typing import Any, Protocol, runtime_checkable
 # Re-exported: `Severity` is shared with `config`, and `Grade` with the store
 # and the CLI. Neither may import the lens layer. See whetstone/severity.py and
 # whetstone/grade.py.
+from ..budget import Budget
 from ..errors import LensError
 from ..grade import Grade as Grade
 from ..severity import Severity as Severity
@@ -497,6 +498,11 @@ class RunContext:
     # dedupe_key -> state for this lens's findings already in the store. The
     # ledger as a baseline: a lens skips the paid stages for anything here.
     known: Mapping[str, str] = field(default_factory=dict)
+    # One for the whole run (#43). A model-driven pack parents its own Budget
+    # to it, so `usd_per_run` bounds the run rather than each lens. Opt-in:
+    # the runner cannot meter a pack that calls a provider without it. None
+    # outside a runner-built context: the pack's own ceiling still applies.
+    run_budget: Budget | None = None
     # Private, with `skip()` as the only writer and `skips` a read-only view.
     #
     # This was a plain public list, so a lens could clear its own trail

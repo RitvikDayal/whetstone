@@ -470,6 +470,8 @@ def test_the_config_route_reports_the_ceiling_caveats(live):
     _s, _h, body = _request(f"{base}/api/config", token=token)
     payload = json.loads(body)
     assert any("bounds how many runs" in c for c in payload["caveats"])
+    assert any("one stage's cost" in c for c in payload["caveats"])
+    assert any("third-party lens pack" in c for c in payload["caveats"])
 
 
 def test_short_ids_use_the_same_prefix_length_as_the_cli():

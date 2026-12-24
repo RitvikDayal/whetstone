@@ -1,3 +1,4 @@
+import json
 import random
 import textwrap
 import traceback
@@ -1041,3 +1042,93 @@ def test_capture_locals_does_not_render_a_resolved_secret_from_the_loader(
     # nothing, because the secret is absent from an empty string too.
     assert "resolved_secrets" in rendered or "secrets =" in rendered, rendered
     assert secret not in rendered, rendered
+
+
+# --- boundary patterns that would silently match nothing (#10) --------------------
+
+_DEAD_PATTERNS = [
+    "./secrets.env",
+    "C:/repo/secrets.env",
+    "C:\\repo\\secrets.env",
+    "C:",
+    " secrets.env",
+    "#secrets.env",
+    "",
+    " ",
+    "../secrets.env",
+    "..",
+    "/",
+    "//secrets.env",
+    "src\\secrets.env",
+    "src\\.github",
+    "trailing\\",
+]
+
+
+@pytest.mark.parametrize("field", ["include", "exclude", "never_touch"])
+@pytest.mark.parametrize("pattern", _DEAD_PATTERNS)
+def test_a_pattern_that_can_match_nothing_is_refused(tmp_path, field, pattern):
+    body = MINIMAL + f"boundaries:\n  {field}: [{json.dumps(pattern)}]\n"
+    path = tmp_path / CONFIG_NAME
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ConfigError, match=f"boundaries.{field}"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("pattern", ["!secrets.env", "!infra/**"])
+def test_a_negation_in_never_touch_is_refused(tmp_path, pattern):
+    """`["infra/**", "!infra/**"]` disarmed the barrier entirely."""
+    body = MINIMAL + f"boundaries:\n  never_touch: ['infra/**', {json.dumps(pattern)}]\n"
+    path = tmp_path / CONFIG_NAME
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ConfigError, match="negation"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "infra",
+        "infra/",
+        "infra/**",
+        "/secrets.env",
+        "**/*.env",
+        "src/[ab].py",
+        "\\#odd",
+        "\\(x\\)",
+        "\\{a\\}",
+        "a\\ b",
+        "a:notes",
+    ],
+)
+def test_ordinary_patterns_still_load(tmp_path, pattern):
+    quoted = json.dumps(pattern)
+    body = MINIMAL + f"boundaries:\n  never_touch: [{quoted}]\n  include: [{quoted}]\n"
+    path = tmp_path / CONFIG_NAME
+    path.write_text(body, encoding="utf-8")
+    assert load_config(path).boundaries.never_touch == [pattern]
+
+
+def test_a_negation_still_works_in_exclude(tmp_path):
+    body = MINIMAL + "boundaries:\n  exclude: ['vendor/**', '!vendor/keep.py']\n"
+    path = tmp_path / CONFIG_NAME
+    path.write_text(body, encoding="utf-8")
+    assert load_config(path).boundaries.exclude[1] == "!vendor/keep.py"
+
+
+def test_a_rejected_pattern_never_prints_an_env_value(tmp_path, monkeypatch):
+    """A refused boundary entry may hold a resolved ${env:...} value. With a
+    `"` elsewhere in the pattern, repr() escapes the value's `'` and leaves no
+    run of eight characters for the loader's redaction to match."""
+    secret = "abc'defg'hij'klm'nop"
+    monkeypatch.setenv("WS_BOUNDARY_SECRET", secret)
+    path = tmp_path / CONFIG_NAME
+    path.write_text(
+        MINIMAL + "boundaries:\n  never_touch: ['./\"${env:WS_BOUNDARY_SECRET}']\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="boundaries.never_touch") as excinfo:
+        load_config(path)
+    message = str(excinfo.value)
+    for start in range(len(secret) - 3):
+        assert secret[start : start + 4] not in message, message

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .budget import Budget
 from .config.model import BoundariesConfig, LensConfig, WhetstoneConfig
 from .errors import WhetstoneError
 from .lenses.base import (
@@ -547,6 +548,7 @@ def execute_run(
     # Held on `result` rather than in a local: the same value has to reach both
     # the stored row and every surface that renders the run, and a local meant
     # only the row got it -- `report` then had no way to say the run failed.
+    run_budget = Budget(ceiling_usd=cfg.budget.ceiling.usd_per_run)
     try:
         for name, lens_cfg, pack in plan:
             # `ctx.skips` stays private to this lens (the RunContext default,
@@ -568,6 +570,7 @@ def execute_run(
                 lens_options=lens_cfg.model_dump(exclude_none=True),
                 run_id=run_id,
                 known=known_findings(conn, name),
+                run_budget=run_budget,
             )
             # `severity_floor` was validated by config and read by nothing, so
             # a configured floor silently did nothing at all. Applied here
