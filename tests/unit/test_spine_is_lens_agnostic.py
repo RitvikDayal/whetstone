@@ -265,6 +265,13 @@ def test_run_context_carries_nothing_browser_shaped():
         "tier",
         "lens_options",
         "run_id",
+        # The store's own vocabulary -- dedupe key to queue state -- so any
+        # lens can skip paying for a finding the queue already holds. Nothing
+        # in it is shaped like one lens's evidence.
+        "known",
+        # The run's one cost ceiling (#43). Dollars and calls, which every
+        # model-driven lens spends the same way.
+        "run_budget",
         "_skips",
     }, fields
 

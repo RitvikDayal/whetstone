@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -19,6 +19,7 @@ from typing import Any, Protocol, runtime_checkable
 # Re-exported: `Severity` is shared with `config`, and `Grade` with the store
 # and the CLI. Neither may import the lens layer. See whetstone/severity.py and
 # whetstone/grade.py.
+from ..budget import Budget
 from ..errors import LensError
 from ..grade import Grade as Grade
 from ..severity import Severity as Severity
@@ -101,6 +102,26 @@ def _non_string_key(value: object) -> tuple[object] | None:
     return None
 
 
+# A note rides the skip channel -- the only one a lens has to the user -- but
+# it is not work left undone: the stage ran and this is what it said. Surfaces
+# split on this marker so a note never reads as "not everything was checked".
+NOTE_MARKER = " reported (not a skip) -- "
+# Every producer of notes, by the prefix it writes before the marker.
+NOTE_SOURCES = frozenset({"code-defects: hunt", "rendered-ui: drive", "scope"})
+
+
+def split_notes(skips: Iterator[str] | tuple[str, ...] | list[str]) -> tuple[list[str], list[str]]:
+    """(skips, notes) from one recorded list, order kept within each."""
+    real: list[str] = []
+    notes: list[str] = []
+    for skip in skips:
+        source, marker, _ = skip.partition(NOTE_MARKER)
+        # The SOURCE decides, not the text: a skip quoting a title or a path
+        # that happens to contain the marker is still a skip.
+        (notes if marker and source in NOTE_SOURCES else real).append(skip)
+    return real, notes
+
+
 def _require_text(owner: str, field_name: str, value: object) -> None:
     """Refuse anything that is not non-blank, storable text.
 
@@ -164,6 +185,10 @@ def lens_scope_declaration(pack: LensPack) -> tuple[LensScope, str | None]:
     overruled, and the boundaries advisory it should have produced is missing
     with nothing saying why. The runner records the reason so the second case
     is visible.
+
+    Reads pack attributes unguarded, so it can raise anything a pack's code
+    raises. The runner turns that into a per-lens skip (#26). A new declared
+    attribute belongs behind the same guard, not a fresh bare `getattr`.
     """
     declared = getattr(pack, "scope", LensScope.file)
     try:
@@ -440,8 +465,14 @@ class Candidate:
         in a cross-platform project down the middle. `subject` itself is left
         exactly as the lens gave it, for display.
         """
-        raw = json.dumps([self.lens, self.rule_id, self.subject.replace("\\", "/")])
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        return dedupe_key(self.lens, self.rule_id, self.subject)
+
+
+def dedupe_key(lens: str, rule_id: str, subject: str) -> str:
+    """`Candidate.dedupe_key` without a Candidate, so a lens can ask the ledger
+    about a candidate before paying to grade it. See the property for why."""
+    raw = json.dumps([lens, rule_id, subject.replace("\\", "/")])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -484,6 +515,14 @@ class RunContext:
     tier: str
     lens_options: dict[str, Any]
     run_id: str
+    # dedupe_key -> state for this lens's findings already in the store. The
+    # ledger as a baseline: a lens skips the paid stages for anything here.
+    known: Mapping[str, str] = field(default_factory=dict)
+    # One for the whole run (#43). A model-driven pack parents its own Budget
+    # to it, so `usd_per_run` bounds the run rather than each lens. Opt-in:
+    # the runner cannot meter a pack that calls a provider without it. None
+    # outside a runner-built context: the pack's own ceiling still applies.
+    run_budget: Budget | None = None
     # Private, with `skip()` as the only writer and `skips` a read-only view.
     #
     # This was a plain public list, so a lens could clear its own trail

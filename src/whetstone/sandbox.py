@@ -162,8 +162,9 @@ def docker_argv(
     """The exact argv, exposed so a test can assert the bound rather than infer it.
 
     Every flag is load-bearing. `--network none` is why a reproduction cannot
-    push, deploy or exfiltrate. The single `-v` is why a write outside the
-    worktree is impossible rather than merely noticed. `--name` is what lets a
+    push, deploy or exfiltrate. The worktree `-v` is the only writable mount,
+    which is why a write outside the worktree is impossible rather than merely
+    noticed; `.git` is mounted over it read-only. `--name` is what lets a
     timed-out container be stopped rather than left running against the mount.
     """
     argv = [
@@ -192,9 +193,12 @@ def docker_argv(
         # binds to one simple command, so `cd sub && pytest` would apply it to
         # `cd` alone and pytest would write bytecode into the mounted worktree.
         argv += ["-e", f"{key}={value}"]
+    argv += ["-v", f"{worktree}:{CONTAINER_WORKDIR}"]
+    if (worktree / ".git").exists():
+        # Read-only over the writable mount: a test that rewrote .git could
+        # point the controller's next git command at another repository.
+        argv += ["-v", f"{worktree / '.git'}:{CONTAINER_WORKDIR}/.git:ro"]
     argv += [
-        "-v",
-        f"{worktree}:{CONTAINER_WORKDIR}",
         "-w",
         CONTAINER_WORKDIR,
         image,

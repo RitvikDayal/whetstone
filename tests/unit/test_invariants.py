@@ -156,6 +156,9 @@ _ALLOWED_WRITE_CALLS = {
     ("initialize/wizard.py", "os.fdopen"): (1,
         "wraps the descriptor the wizard opened with O_NOFOLLOW two lines "
         "above, which is that module's local form of the same check"),
+    ("demo.py", "path.write_bytes"): (1,
+        "creates the sample project inside a directory `create` has just "
+        "checked is new or empty -- there is no project, config or boundary yet"),
     ("budget.py", "path.write_text"): (1,
         "the cost ledger, at a path built from the run id and the LENS NAME "
         "under state_root. It moved here from lenses/code_defects/pack.py so "
@@ -164,6 +167,14 @@ _ALLOWED_WRITE_CALLS = {
         "before it reaches the filename, because M5 opens the lens registry to "
         "third parties and a name carrying a separator would write outside the "
         "costs directory"),
+    ("fixing.py", "target.write_text"): (1,
+        "a fix's patch and outcome record under state_root/fixes, named from "
+        "the store-generated finding id. Never inside the checkout: the fix "
+        "itself is written only in a worktree, by the implement stage"),
+    ("worktree.py", "shutil.copy2"): (1,
+        "copies the files git lists into `snapshot`'s fresh mkdtemp directory. "
+        "Every target is under that directory, built from names git printed, "
+        "and nothing is written in the checkout (#71)"),
     ("runlock.py", "open"): (1,
         "the run lock. It is opened to be LOCKED, not to be written -- nothing "
         "is ever written to it and a test pins it at zero bytes. Deliberately "
@@ -177,7 +188,10 @@ _ALLOWED_WRITE_CALLS = {
         "model names the file"),
     ("verify.py", "artifact.write_text"): (1,
         "replays the reproduction artifact; same distinction as reproduce.py, "
-        "and the path is a fixed literal under the worktree"),
+        "and the path is a fresh literal-plus-uuid name under the worktree"),
+    ("verify.py", "artifact.touch"): (1,
+        "creates that artifact exclusively (O_EXCL), so the write that follows "
+        "can never land on an existing file or through a link"),
     ("verify.py", "path.write_bytes"): (1,
         "restores a file the verifier itself reverted, from bytes it read a "
         "moment earlier -- the path came from git status, not from a model, "

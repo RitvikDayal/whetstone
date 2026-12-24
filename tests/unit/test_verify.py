@@ -14,6 +14,7 @@ REASON where there is none. The Linux CI legs assert they must not skip.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -233,7 +234,7 @@ def test_the_worktree_is_left_as_it_was_found(fixed_tree, sandbox_image):
     _verify(fixed_tree, sandbox_image)
     assert (fixed_tree / "orders.py").read_text(encoding="utf-8") == before
     assert (fixed_tree / "test_regression.py").exists()
-    assert not (fixed_tree / "test_whetstone_verify_repro.py").exists()
+    assert not list(fixed_tree.glob("test_whetstone_verify_repro*.py"))
 
 
 @needs_docker
@@ -248,3 +249,187 @@ def test_an_untracked_fix_file_is_restored_too(fixed_tree, sandbox_image):
         changed_files=["orders.py", "helper.py", "test_regression.py"],
     )
     assert (fixed_tree / "helper.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def _stub_runs(monkeypatch, codes):
+    """Sandbox runs answered from *codes*, in order; records each call's env.
+
+    An entry `(code, message)` also writes the JUnit report pytest would: one
+    test, failing with *message*."""
+    import re
+    from types import SimpleNamespace
+
+    from whetstone import verify as module
+
+    calls = []
+
+    def run(command, worktree, image, timeout, env=None):
+        calls.append(env)
+        code, message = codes.pop(0), None
+        if isinstance(code, tuple):
+            code, message = code
+        report = re.search(r"--junit-xml=(\S+)", command)
+        if report and message is not None:
+            (Path(worktree) / report[1]).write_text(
+                f'<testsuite><testcase name="t"><failure message="{message}"/>'
+                f"</testcase></testsuite>", encoding="utf-8")
+        return SimpleNamespace(returncode=code, stdout="", stderr="")
+
+    monkeypatch.setattr(module, "availability", lambda image: None)
+    monkeypatch.setattr(module, "run_sandboxed", run)
+    return calls
+
+
+@pytest.mark.parametrize("code", [2, 4, 125])
+def test_a_reproduction_that_did_not_run_is_not_evidence_of_a_fix(tmp_path, monkeypatch, code):
+    """Docker exit 125 or a collection error after the fix is no result at
+    all; read as "the reproduction now fails" it verified fixes nobody saw."""
+    _stub_runs(monkeypatch, [code, 0, 1])
+    outcome = _verify(tmp_path, image="img")
+    assert outcome.reproduction_now_fails is False
+    assert not outcome.verified
+    assert any(f"exit {code}" in r for r in outcome.reasons)
+
+
+def test_verification_runs_write_no_bytecode(tmp_path, monkeypatch):
+    calls = _stub_runs(monkeypatch, [1, 0, 1])
+    _verify(tmp_path, image="img")
+    assert calls and all(env == {"PYTHONDONTWRITEBYTECODE": "1"} for env in calls)
+
+
+def _symlink(link: Path, target: Path) -> None:
+    """A symlink, or a skip -- except on CI, where a skip would quietly drop
+    the coverage on that leg (the convention test_rendered_ui.py set)."""
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:
+        if os.environ.get("CI"):
+            raise AssertionError(f"a symlink could not be created on CI: {exc}") from exc
+        pytest.skip(f"this machine cannot create symlinks: {exc}")
+
+
+def test_replay_leaves_a_file_of_its_old_fixed_name_alone(tmp_path, monkeypatch):
+    """The artifact had one fixed name, so a project tracking that file lost it
+    to the preflight replay, and the deletion rode into the fix."""
+    from whetstone.verify import replay
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    mine = tree / "test_whetstone_verify_repro.py"
+    mine.write_text("# the project's own\n", encoding="utf-8")
+    _stub_runs(monkeypatch, [0])
+    assert replay(tree, "def test_x(): pass\n", "pytest", "img")[0] == 0
+    assert mine.read_text(encoding="utf-8") == "# the project's own\n"
+    assert sorted(p.name for p in tree.iterdir()) == ["test_whetstone_verify_repro.py"]
+
+
+def test_restoring_the_fix_does_not_write_through_heads_symlink(tmp_path):
+    """HEAD holds a symlink, the fix replaced it with a file. Reverting puts the
+    link back; restoring the fix must not then write through it."""
+    from whetstone.verify import _reverted
+
+    outside = tmp_path / "outside.py"
+    outside.write_text("precious\n", encoding="utf-8")
+    root = tmp_path / "tree"
+    root.mkdir()
+    _git(root, "init", "-b", "main", "-q")
+    _git(root, "config", "user.email", "t@e.com")
+    _git(root, "config", "user.name", "T")
+    _git(root, "config", "core.symlinks", "true")
+    _symlink(root / "link.py", outside)
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "link", "--no-gpg-sign", "-q")
+    (root / "link.py").unlink()
+    (root / "link.py").write_text("fixed\n", encoding="utf-8")
+
+    with _reverted(root, ["link.py"], keep="test_x.py"):
+        assert (root / "link.py").is_symlink()
+    assert outside.read_text(encoding="utf-8") == "precious\n"
+    assert (root / "link.py").read_text(encoding="utf-8") == "fixed\n"
+
+
+def test_restoring_the_fix_refuses_a_parent_redirected_out_of_the_worktree(tmp_path):
+    """The tests ran with the worktree writable: a directory there may now be
+    a link out of it, and the host restore must not follow it."""
+    from whetstone.errors import WhetstoneError
+    from whetstone.verify import _reverted
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "tree"
+    (root / "pkg").mkdir(parents=True)
+    _git(root, "init", "-b", "main", "-q")
+    _git(root, "config", "user.email", "t@e.com")
+    _git(root, "config", "user.name", "T")
+    (root / "pkg" / "a.py").write_text("buggy\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "pkg", "--no-gpg-sign", "-q")
+    (root / "pkg" / "a.py").write_text("fixed\n", encoding="utf-8")
+
+    with (
+        pytest.raises(WhetstoneError, match="outside the worktree"),
+        _reverted(root, ["pkg/a.py"], keep="test_x.py"),
+    ):
+        (root / "pkg" / "a.py").unlink()
+        (root / "pkg").rmdir()
+        _symlink(root / "pkg", outside)
+    assert list(outside.iterdir()) == []
+
+
+def test_a_reproduction_that_crashes_against_the_fix_is_not_evidence_of_it(tmp_path, monkeypatch):
+    """pytest exits 1 for an exception as well as an assertion. A fix that broke
+    what the reproduction calls makes it raise -- that is not the defect gone."""
+    _stub_runs(monkeypatch, [(1, "TypeError: average_price() takes 2 arguments"), 0, 1])
+    outcome = _verify(tmp_path, image="img")
+    assert outcome.reproduction_now_fails is False
+    assert not outcome.verified
+    assert any("WHETSTONE-REPRO" in r for r in outcome.reasons)
+
+
+def test_the_reproductions_own_assertion_is_evidence_of_a_fix(tmp_path, monkeypatch):
+    _stub_runs(monkeypatch, [(1, "Failed: WHETSTONE-REPRO: no ZeroDivisionError"), 0, 1])
+    outcome = _verify(tmp_path, image="img")
+    assert outcome.reproduction_now_fails is True
+    assert outcome.verified, outcome.reasons
+
+
+def test_the_revert_uses_the_repository_found_before_the_tests_ran(tmp_path, monkeypatch):
+    """A nested project has no .git to mount read-only. A test that plants one
+    must not become the repository the host reverts from -- or whose config the
+    host's git reads."""
+    from types import SimpleNamespace
+
+    from whetstone import verify as module
+
+    root = tmp_path / "repo"
+    (root / "sub").mkdir(parents=True)
+    _git(root, "init", "-b", "main", "-q")
+    _git(root, "config", "user.email", "t@e.com")
+    _git(root, "config", "user.name", "T")
+    (root / "sub" / "orders.py").write_text(_BUGGY, encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "buggy", "--no-gpg-sign", "-q")
+    sub = root / "sub"
+    (sub / "orders.py").write_text(_FIXED, encoding="utf-8")
+    (sub / "test_regression.py").write_text(_REGRESSION, encoding="utf-8")
+
+    seen = []
+
+    def run(command, worktree, image, timeout, env=None):
+        if "--junit-xml" in command:  # the replay: the reproduction is gone
+            report = command.split("--junit-xml=")[1].split()[0]
+            (Path(worktree) / report).write_text(
+                '<testsuite><testcase name="t"><failure message="WHETSTONE-REPRO: gone"/>'
+                "</testcase></testsuite>", encoding="utf-8")
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        if not seen:  # with the fix: the test plants a repository
+            subprocess.run(["git", "init", "-q"], cwd=worktree, check=True)
+            seen.append(None)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        seen.append((Path(worktree) / "orders.py").read_text(encoding="utf-8"))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(module, "availability", lambda image: None)
+    monkeypatch.setattr(module, "run_sandboxed", run)
+    _verify(sub, image="img")
+    assert seen[1] == _BUGGY, "the revert must restore from the outer repository's HEAD"

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from whetstone.errors import SchemaVersionError, StoreError
+from whetstone.errors import SchemaVersionError, StateDirError, StoreError
 from whetstone.grade import Grade
 from whetstone.lenses.base import Candidate, Evidence, EvidenceKind, Severity
 from whetstone.store import db as db_module
@@ -49,6 +49,60 @@ def test_connect_is_idempotent(tmp_path):
     connect(tmp_path).close()
     conn = connect(tmp_path)
     assert conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0] == 0
+    conn.close()
+
+
+def test_connect_raises_state_dir_error_when_state_root_is_an_existing_file(tmp_path):
+    """Issue #7: `connect` ran `mkdir` itself, so a state path that is an
+    existing file surfaced as a bare `FileExistsError` instead of the
+    `StateDirError` that `paths.state_root` already raises for the same case.
+    """
+    state = tmp_path / "state"
+    state.write_text("not a directory")
+
+    with pytest.raises(StateDirError) as excinfo:
+        connect(state)
+
+    message = str(excinfo.value)
+    assert "resolves to" in message
+    assert "existing file" in message
+    assert "State needs a directory" in message
+
+
+def test_connect_never_shows_a_state_path_it_cannot_vouch_for(tmp_path):
+    """#73: `connect()` cannot tell whether its root came from a `state_dir`
+    override, which may hold a resolved ${env:...} secret. So it must not
+    print the path or call it "the default state directory"."""
+    state = tmp_path / "s3cr3t-from-env"
+    state.write_text("not a directory")
+
+    with pytest.raises(StateDirError) as excinfo:
+        connect(state)
+
+    message = str(excinfo.value)
+    assert "s3cr3t-from-env" not in message
+    assert "default" not in message
+    assert "<elided>" in message
+    assert excinfo.value.__context__ is None
+
+
+def test_a_refresh_takes_the_latest_subject_spelling(tmp_path):
+    """#6: the two spellings are one finding, and the stored one must not be
+    frozen at whichever platform saw it first."""
+    conn = connect(tmp_path)
+    upsert(conn, _candidate(subject="src\\app.py"), "run-1", NOW)
+    assert upsert(conn, _candidate(subject="src/app.py"), "run-2", NOW) is False
+    assert [row.subject for row in list_findings(conn)] == ["src/app.py"]
+    conn.close()
+
+
+def test_mixed_separators_sort_as_one_spelling(tmp_path):
+    """#6: raw `ORDER BY subject` put `src\\a.py` after `src/c.py`."""
+    conn = connect(tmp_path)
+    for subject in ("src/c.py", "src\\a.py", "src/b.py"):
+        upsert(conn, _candidate(subject=subject), "run-1", NOW)
+    order = [row.subject.replace("\\", "/") for row in list_findings(conn)]
+    assert order == ["src/a.py", "src/b.py", "src/c.py"]
     conn.close()
 
 
@@ -152,6 +206,27 @@ def test_a_database_from_an_older_schema_says_what_to_delete(tmp_path):
         connect(tmp_path)
     message = str(excinfo.value)
     assert "whetstone.db" in message
+    assert "delete" in message.lower()
+
+
+def test_connect_refuses_an_unstamped_database_that_already_has_tables(tmp_path):
+    """Issue #7: `user_version == 0` means unstamped, not fresh. A foreign
+    `findings` table with a different shape used to pass the gate and then die
+    inside `executescript` with `OperationalError: no such column: state`
+    instead of the promised `SchemaVersionError`.
+    """
+    db = tmp_path / "whetstone.db"
+    raw = sqlite3.connect(db)
+    raw.execute("CREATE TABLE findings (id INTEGER PRIMARY KEY, title TEXT)")
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(SchemaVersionError) as excinfo:
+        connect(tmp_path)
+
+    message = str(excinfo.value)
+    assert "user_version" in message
+    assert "findings" in message
     assert "delete" in message.lower()
 
 

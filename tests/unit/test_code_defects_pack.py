@@ -18,6 +18,8 @@ below carries the measured cache shape.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -168,6 +170,12 @@ def ctx(tmp_path):
     (tmp_path / "other.py").write_text("\n".join(lines), encoding="utf-8")
     state = tmp_path / ".whetstone"
     state.mkdir()
+    # A repository, because reproductions run on a snapshot of it (#71).
+    (tmp_path / ".gitignore").write_text(".whetstone/\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "."],
+                 ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init",
+                  "--no-gpg-sign"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     return RunContext(
         project_root=tmp_path,
         state_root=state,
@@ -791,3 +799,106 @@ def test_a_budget_object_is_not_kept_on_the_pack(ctx, monkeypatch):
     _run(pack, ctx)
 
     assert not any(isinstance(value, Budget) for value in vars(pack).values())
+
+
+# --- the ledger as a baseline (#59 a) ------------------------------------------
+
+
+def test_a_candidate_already_in_the_store_costs_nothing_past_the_hunt(ctx):
+    """Reproducing and falsifying a finding the store already holds was 72% of
+    one measured run's spend. Known candidates stop at the hunt, by name."""
+    from whetstone.lenses.base import dedupe_key
+
+    ctx.known = {dedupe_key("code-defects", "defect", "app.py:12"): "rejected"}
+    provider = _provider(
+        findings=[
+            _finding(subject="app.py:12", title="already decided"),
+            _finding(subject="other.py:12", title="new one"),
+        ]
+    )
+    found = _run(_pack(provider), ctx)
+
+    assert [c.subject for c in found] == ["other.py:12"]
+    assert provider.stages().count("reproduce") == 1
+    assert provider.stages().count("falsify") == 1
+    assert any("app.py:12 (rejected)" in s and "rejection is permanent" in s
+               and "needs_evidence --reason" in s for s in ctx.skips)
+
+
+def test_the_baseline_key_is_the_one_the_store_holds(ctx):
+    """The skip is only as good as the key: computed here, it must equal what
+    `Candidate.dedupe_key` stores, or nothing would ever match."""
+    from whetstone.lenses.base import dedupe_key
+
+    (found,) = _run(_pack(_provider()), ctx)
+    assert found.dedupe_key == dedupe_key("code-defects", "defect", found.subject)
+
+
+def test_two_angles_reporting_one_subject_pay_for_it_once(ctx):
+    """The store keeps one row per subject, so reproducing and falsifying the
+    second report bought nothing -- the 72% of M1a's run-1 spend."""
+    provider = _provider(
+        findings=[_finding(title="first wording"), _finding(title="second wording")]
+    )
+    found = _run(_pack(provider), ctx)
+
+    assert len(found) == 1
+    assert provider.stages().count("reproduce") == 1
+    assert any("found twice this run" in s for s in ctx.skips)
+
+def test_two_lenses_in_one_run_share_one_ceiling(ctx, monkeypatch):
+    """#43: the second model-driven lens of a run starts from what the first
+    spent. Before, each built a fresh Budget and a run could spend 2x."""
+    _stub_reproduction(monkeypatch, verdict="reproduced", reproduced=True)
+    ctx.run_budget = Budget(ceiling_usd=0.10)
+    _run(_pack(_provider(), ceiling_usd=0.10), ctx)
+    spent_by_first = ctx.run_budget.spent_usd
+    assert spent_by_first >= 0.10
+
+    second = _provider()
+    _run(_pack(second, ceiling_usd=0.10), ctx)
+
+    assert second.stages() == [], "the run was already spent"
+    assert ctx.run_budget.spent_usd == spent_by_first
+    assert any("budget" in skip.lower() for skip in ctx.skips), ctx.skips
+
+
+# --- reproductions never run on the checkout (#71) -----------------------------
+
+
+def test_a_runs_reproductions_happen_on_a_snapshot_not_the_checkout(ctx, monkeypatch):
+    edited = (ctx.project_root / "app.py").read_text("utf-8") + "# uncommitted\n"
+    (ctx.project_root / "app.py").write_text(edited, encoding="utf-8")
+    seen = []
+
+    def _fake(candidate, rctx, provider, test_command, sandbox_image=None):
+        seen.append((rctx.project_root, (rctx.project_root / "app.py").read_text("utf-8")))
+        (rctx.project_root / "app.py").write_text("clobbered\n", encoding="utf-8")
+        return ({"reproduced": True, "verdict": "reproduced", "executed": True,
+                 "has_runnable_artifact": True, "mutation": None,
+                 "payload": _repro_payload(), "provenance": {}}, [])
+
+    monkeypatch.setattr(pack_module, "reproduce", _fake)
+    found = _run(_pack(_provider()), ctx)
+
+    assert found and seen
+    root, text = seen[0]
+    assert root.resolve() != ctx.project_root.resolve()
+    assert text == edited, "the snapshot lost an uncommitted edit"
+    assert (ctx.project_root / "app.py").read_text("utf-8") == edited
+    assert not root.exists(), "the snapshot was not removed"
+
+
+def test_outside_a_repository_no_reproduction_runs_and_the_grade_shows_it(
+    ctx, monkeypatch, tmp_path
+):
+    import shutil
+
+    shutil.rmtree(ctx.project_root / ".git", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    called = []
+    monkeypatch.setattr(pack_module, "reproduce", lambda *a, **k: called.append(a))
+    found = _run(_pack(_provider()), ctx)
+
+    assert called == [], "a reproduction ran writable on the checkout"
+    assert found and json.loads(found[0].evidence.to_json())["data"]["grade"] == Grade.C
+    assert any("not inside a git repository" in s for s in ctx.skips), ctx.skips

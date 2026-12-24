@@ -245,10 +245,10 @@ def test_a_rename_reports_the_destination_and_not_a_corrupted_origin(tree):
     The first parser treated that origin as another record and sliced three
     characters off it, reporting a path no file has -- which would then be
     handed to the verifier to revert. Only untracked files were tested, so
-    nothing noticed.
+    nothing noticed. The origin is reported too: the rename deleted it.
     """
     subprocess.run(["git", "mv", "orders.py", "renamed.py"], cwd=tree, check=True)
-    assert changed_files(tree) == ["renamed.py"]
+    assert changed_files(tree) == ["orders.py", "renamed.py"]
 
 
 # --- refusals ---------------------------------------------------------------------
@@ -332,3 +332,11 @@ def test_the_hypothesis_reaches_the_rendered_prompt():
 
     rendered = _prompt_for(_CANDIDATE, _REPRODUCTION, _VERDICT)
     assert _CANDIDATE["root_cause_hypothesis"] in rendered
+
+
+def test_a_non_ascii_project_directory_is_read_as_utf8(tree):
+    from whetstone.lenses.code_defects.implement import _cwd_prefix
+
+    sub = tree / "配置"
+    sub.mkdir()
+    assert _cwd_prefix(sub) == "配置/"

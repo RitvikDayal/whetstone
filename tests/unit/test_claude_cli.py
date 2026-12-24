@@ -1334,6 +1334,22 @@ def test_the_mutation_reaches_the_error_sentence_and_not_only_the_field(
     assert "evidence.txt" in result.error
 
 
+def test_a_writing_stage_that_changed_its_worktree_succeeds_and_says_what_moved(
+    workdir, fake_claude
+):
+    """The implement stage exists to change its worktree. Failing it for doing
+    so made the writer unreachable with the real CLI; only a fake provider,
+    which skips this method, ever saw an implement stage succeed."""
+    from whetstone.policy.profiles import implement_profile
+
+    fake_claude(writes={"fix.py": "x = 1\n"})
+    result = ClaudeCliProvider().run_stage(
+        _request(workdir, stage="implement", permissions=implement_profile(workdir))
+    )
+    assert result.ok is True, result.error
+    assert result.mutation and "fix.py" in result.mutation
+
+
 def test_a_json_escaped_surrogate_poisons_the_payload_but_not_the_raw_text(
     workdir, fake_claude
 ):
@@ -1395,3 +1411,18 @@ def test_the_prompt_is_sent_with_unix_newlines_on_every_platform(
     sent = argv_recording_claude.stdin_bytes()
     assert b"\r\n" not in sent, f"newline translation leaked into stdin: {sent!r}"
     assert sent == prompt.encode("utf-8")
+
+
+def test_a_write_root_elsewhere_does_not_excuse_a_change_here(workdir, tmp_path, fake_claude):
+    """The exemption is for a stage changing the directory it may write to. A
+    write root pointing anywhere else leaves this directory read-only."""
+    from whetstone.policy.profiles import implement_profile
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    fake_claude(writes={"fix.py": "x = 1\n"})
+    result = ClaudeCliProvider().run_stage(
+        _request(workdir, stage="implement", permissions=implement_profile(elsewhere))
+    )
+    assert result.ok is False
+    assert "fix.py" in result.error

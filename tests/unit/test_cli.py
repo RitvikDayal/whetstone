@@ -1617,3 +1617,119 @@ def test_findings_rejects_a_grade_that_is_not_a_grade(tmp_path, monkeypatch, bad
     result = runner.invoke(app, ["findings", "--path", str(tmp_path), "--grade", bad])
     assert result.exit_code != 0
     assert "No findings" not in result.output
+
+
+# --- report --format sarif ------------------------------------------------------
+
+
+def test_sarif_report_carries_survivors_with_locations_and_drops_the_killed(tmp_path):
+    _write_config(tmp_path)
+    (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
+    _seed_graded_findings(tmp_path)
+
+    result = runner.invoke(app, ["report", "--path", str(tmp_path), "--format", "sarif"])
+    assert result.exit_code == 0, result.stdout
+    import json
+
+    sarif = json.loads((tmp_path / "whetstone.sarif").read_text(encoding="utf-8"))
+
+    assert sarif["version"] == "2.1.0"
+    results = sarif["runs"][0]["results"]
+    by_grade = {r["properties"]["grade"]: r for r in results}
+    # D is a verdict that the finding is NOT a defect: never an alert.
+    assert "D" not in by_grade
+    assert by_grade["A"]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "m.py"
+    # `requests` is a package, not a file: anchored to the config file (upload
+    # refuses a result with no location), and the message names the package.
+    fallback = by_grade[None]["locations"][0]["physicalLocation"]
+    assert fallback["artifactLocation"]["uri"] == "whetstone.yaml"
+    assert by_grade[None]["message"]["text"].startswith("[requests]")
+    assert all(r.get("locations") for r in results)
+    assert all(r["partialFingerprints"]["whetstoneDedupeKey/v1"] for r in results)
+
+
+def test_sarif_location_is_a_uri_and_accepts_the_hunts_backslashes(tmp_path):
+    from whetstone.report.sarif import _location
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a#b.py").write_text("x = 1\n", encoding="utf-8")
+    loc = _location("src\\a#b.py:1", tmp_path, " lead/")
+    assert loc["physicalLocation"]["artifactLocation"]["uri"] == "%20lead/src/a%23b.py"
+
+
+def test_sarif_keeps_whitespace_that_belongs_to_the_directory(tmp_path):
+    import subprocess
+
+    from whetstone.report.sarif import _repo_prefix
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    sub = tmp_path / " lead"
+    sub.mkdir()
+    assert _repo_prefix(sub) == " lead/"
+
+
+def test_sarif_parses_a_line_range_into_a_region(tmp_path):
+    from whetstone.report.sarif import _location
+
+    (tmp_path / "a.py").write_text("x\n", encoding="utf-8")
+    assert _location("a.py:3-7", tmp_path)["physicalLocation"]["region"] == {
+        "startLine": 3, "endLine": 7,
+    }
+    assert _location("gone.py:3", tmp_path) is None
+
+
+def test_report_refuses_an_unknown_format(tmp_path):
+    _write_config(tmp_path)
+    result = runner.invoke(app, ["report", "--path", str(tmp_path), "--format", "pdf"])
+    assert result.exit_code == 1
+
+
+def test_progress_spinners_are_ascii_so_a_cp1252_console_can_print_them(monkeypatch):
+    """Rich's default spinner is braille, and printing it to a cp1252 console
+    raised UnicodeEncodeError and ended `whetstone debug` mid-run. Asserted on
+    the spinner `_working` actually hands Rich, and on every status call
+    going through `_working`."""
+    import re
+    from pathlib import Path
+
+    from rich.spinner import SPINNERS
+
+    import whetstone.cli as cli
+
+    asked: list[str] = []
+    monkeypatch.setattr(
+        cli.console, "status", lambda message, spinner="dots", **_: asked.append(spinner)
+    )
+    cli._working("step")
+    (spinner,) = asked
+    assert all(frame.isascii() for frame in SPINNERS[spinner]["frames"]), spinner
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    assert len(re.findall(r"console\.status\(", source)) == 1, "status outside _working"
+
+
+def test_a_line_the_console_cannot_encode_is_replaced_not_raised(monkeypatch):
+    """A verified patch containing a snowman crashed the cp1252 console while
+    printing the diff, before the branch and cost were shown."""
+    import whetstone.cli as cli
+
+    monkeypatch.setattr(type(cli.console), "encoding", property(lambda self: "cp1252"))
+    assert cli._shown('return "\u2603"') == 'return "?"'
+
+
+def test_a_demo_directory_with_a_space_is_quoted_in_the_next_steps():
+    import whetstone.cli as cli
+
+    assert cli._quoted("my demo") == '"my demo"'
+    assert cli._quoted("demo") == "demo"
+
+
+def test_a_path_under_home_prints_with_a_tilde_and_a_lookalike_does_not(monkeypatch, tmp_path):
+    """A string-prefix check turned `/home/bobby/x` into `~by/x` for `/home/bob`."""
+    import whetstone.cli as cli
+
+    home = tmp_path / "bob"
+    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: home))
+
+    assert cli._home(home / "x.patch") == str(cli.Path("~") / "x.patch")
+    lookalike = tmp_path / "bobby" / "x.patch"
+    assert cli._home(lookalike) == str(lookalike)

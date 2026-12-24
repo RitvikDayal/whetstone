@@ -32,7 +32,7 @@ from ..runlock import RunInProgressError
 from ..runner import _now as now
 from ..store.db import connect
 from .assets import assets_root
-from .runs import events_path, tail
+from .runs import events_path, start_fix, tail
 from .runs import start as start_background_run
 from .security import HostGuard, ResponseHeaders, TokenGuard
 
@@ -179,10 +179,10 @@ def create_app(
     def resolved_config() -> dict[str, Any]:
         """What this run would be held to, read off the loaded config.
 
-        The ceiling is reported WITH the fact that it is per lens rather than
-        per run (issue #43) and that `calls_per_day` is accepted and not
-        enforced. A number rendered without those two sentences is a bound the
-        user believes they have.
+        The ceiling is reported WITH the fact that `calls_per_day` is accepted
+        and not enforced, and that nothing bounds how many runs are started. A
+        number rendered without those two sentences is a bound the user
+        believes they have.
         """
         ceiling = config.budget.ceiling
         return {
@@ -195,12 +195,6 @@ def create_app(
                 caveat
                 for caveat in (
                     (
-                        "`usd_per_run` is enforced PER LENS, not per run, so two "
-                        "enabled lenses can together spend twice it. Issue #43."
-                    )
-                    if ceiling.usd_per_run is not None
-                    else None,
-                    (
                         "`calls_per_day` is accepted and NOT enforced -- "
                         "Whetstone keeps no cross-run call accounting."
                     )
@@ -209,6 +203,14 @@ def create_app(
                     (
                         "Nothing bounds how many runs are started. Each run is "
                         "bounded; the total is not."
+                    ),
+                    (
+                        "A stage is charged when it finishes, so a run can end "
+                        "above the ceiling by up to one stage's cost."
+                    ),
+                    (
+                        "A third-party lens pack is bounded only if it charges "
+                        "the run's budget; Whetstone cannot see its calls."
                     ),
                 )
                 if caveat is not None
@@ -280,6 +282,40 @@ def create_app(
                 now=now(),
             )
             return {"id": finding_id, "state": new_state}
+
+    @app.get("/api/findings/{finding_id}/fixes")
+    def fixes(finding_id: str) -> list[dict[str, Any]]:
+        """Every fix attempt recorded for one finding, newest first."""
+        from ..fixing import list_fixes
+
+        return list_fixes(state_root, finding_id)
+
+    @app.post("/api/findings/{finding_id}/fix")
+    def fix(finding_id: str) -> dict[str, Any]:
+        """Start a fix. 409 when a run or another fix holds the lock.
+
+        Same checks as `whetstone fix`, because it IS `fix_finding`: a finding
+        with no executed reproduction is refused there, before anything is
+        spent, and that refusal arrives as the stream's `error` event.
+        """
+        with _store() as conn:
+            known = conn.execute(
+                "SELECT 1 FROM findings WHERE id = ?", (finding_id,)
+            ).fetchone()
+        if known is None:
+            return JSONResponse(
+                {"error": f"no finding has the id {finding_id!r}."}, status_code=404
+            )
+        try:
+            ticket = start_fix(
+                config=config,
+                project_root=project_root,
+                state_root=state_root,
+                finding_id=finding_id,
+            )
+        except RunInProgressError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return {"ticket": ticket}
 
     @app.post("/api/runs")
     async def start_run(request: Request) -> dict[str, Any]:

@@ -169,3 +169,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# gitwildmatch matches git on nested paths under `dir/*`; the 'gitignore' factory
+# does not, which would silently unprotect never_touch entries (#12).
+filterwarnings = [
+    "ignore:GitWildMatchPattern \\('gitwildmatch'\\) is deprecated:DeprecationWarning",
+]

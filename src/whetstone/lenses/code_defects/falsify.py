@@ -26,9 +26,15 @@ makes the code-level guard testable too.
 
 THE KILL REASONS LIVE IN THE PROMPT, NOT THE SCHEMA. Intended behaviour, stale
 documentation, bad test data, configuration, feature flags, already fixed,
-duplicate, too small to matter. As a schema enum they would become a menu to
+duplicate. As a schema enum they would become a menu to
 pick from instead of a thing to think about, and would silently exclude the
 reason nobody listed. The contract's only enum is the severity scale.
+
+"TOO SMALL TO MATTER" IS NOT A KILL REASON, and was one until #33 measured it:
+nine runs on one unchanged candidate split 3 confirmed / 6 refuted while citing
+the same facts, every disagreement about materiality, the one reason with no
+ground truth. Materiality is policy, so it is the owner's (via severity and
+`severity_floor`); the falsifier reports it through `severity_adjustment`.
 
 CONFIRMATION IS EARNED, AND FAILING TO RUN IS NOT CONFIRMING. A stage that
 mutated the worktree, was refused a tool, did not run, or returned no payload

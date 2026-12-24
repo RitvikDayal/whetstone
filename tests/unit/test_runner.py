@@ -1527,6 +1527,53 @@ def test_a_configure_hook_returning_a_non_pack_skips_that_lens_alone(
     assert result.lens_count == 1
 
 
+class _HostileRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr exploded")
+
+
+class _ScopeReprRaises(_Stub):
+    name = "scoperepr"
+    scope = _HostileRepr()
+
+
+class _ScopePropertyRaises(_Stub):
+    name = "scopeprop"
+
+    @property
+    def scope(self):
+        raise RuntimeError("scope property exploded")
+
+
+@pytest.mark.parametrize(
+    ("pack", "lens", "said"),
+    [
+        (_ScopeReprRaises(), "scoperepr", "repr exploded"),
+        (_ScopePropertyRaises(), "scopeprop", "scope property exploded"),
+    ],
+    ids=["repr", "property"],
+)
+def test_a_scope_that_raises_skips_that_lens_alone(pack, lens, said, tmp_path, monkeypatch):
+    """#26: reading `scope` runs pack code before the `runs` row exists. A raise
+    there escaped `execute_run`, so one pack ended the whole run."""
+    monkeypatch.setattr("whetstone.runner.resolve_files", lambda *a, **k: ())
+    register(pack)
+    register(_Stub())
+    conn = connect(tmp_path)
+
+    result = execute_run(
+        conn, _cfg(**{lens: {}, "stub": {}}), tmp_path, tmp_path,
+        tier="quick", changed_only=False,
+    )
+
+    assert result.status == "complete"
+    assert any(
+        lens in skip and said in skip and "NOT run" in skip for skip in result.skips
+    ), result.skips
+    assert result.new == 1
+    assert result.lens_count == 1
+
+
 def test_a_pack_without_configure_still_runs(tmp_path, monkeypatch):
     """The population guard: the hook is optional, and a pack written before it
     existed -- including every installed third-party one -- must be untouched."""
@@ -1537,3 +1584,124 @@ def test_a_pack_without_configure_still_runs(tmp_path, monkeypatch):
         conn, _cfg(stub={}), tmp_path, tmp_path, tier="quick", changed_only=False
     )
     assert result.new == 1
+
+
+def test_known_findings_leaves_out_what_deserves_another_look(tmp_path):
+    """The baseline skips paying for findings already judged, and must not trap
+    the two that ask to be judged again: C (never reproduced) and a finding a
+    person sent back with needs_evidence."""
+    from whetstone.grade import Grade
+    from whetstone.lenses.base import Candidate, Evidence, EvidenceKind, Severity
+    from whetstone.queue.dispositions import Disposition
+    from whetstone.queue.dispositions import apply as apply_disposition
+    from whetstone.runner import known_findings
+    from whetstone.store.db import connect
+    from whetstone.store.findings import list_findings, upsert
+
+    conn = connect(tmp_path)
+    now = "2026-12-22T00:00:00+00:00"
+
+    def started(run_id, at):
+        conn.execute("INSERT INTO runs (id, tier, scope_mode, started_at, status) "
+                     "VALUES (?, 'deep', 'full', ?, 'complete')", (run_id, at))
+
+    started("run-1", "2026-12-21T23:00:00+00:00")
+    for subject, grade in [("a.py:1", "A"), ("c.py:1", "C"), ("d.py:1", "D"), ("n.py:1", "A")]:
+        upsert(conn, Candidate(
+            lens="code-defects", rule_id="defect", subject=subject, title="t",
+            detail="d", severity=Severity.high,
+            evidence=Evidence(EvidenceKind.critique, "s", {}),
+            grade=Grade(grade), grade_reason="r",
+        ), "run-1", now)
+    ids = {f.subject: f.id for f in list_findings(conn, state=None)}
+    apply_disposition(conn, ids["n.py:1"], Disposition.needs_evidence, reason="look again", now=now)
+
+    known = known_findings(conn, "code-defects")
+    keys = {f.dedupe_key: f.subject for f in list_findings(conn, state=None)}
+    assert sorted(keys[k] for k in known) == ["a.py:1", "d.py:1"]
+    assert known_findings(conn, "rendered-ui") == {}
+
+    # Answered: a run that started after the request re-graded it.
+    (n,) = [f for f in list_findings(conn, state=None) if f.subject == "n.py:1"]
+    started("run-2", "2026-12-22T12:00:00+00:00")
+    upsert(conn, Candidate(
+        lens="code-defects", rule_id="defect", subject="n.py:1", title="t",
+        detail="d", severity=Severity.high,
+        evidence=Evidence(EvidenceKind.critique, "s", {}),
+        grade=Grade("A"), grade_reason="r",
+    ), "run-2", "2026-12-23T00:00:00+00:00")
+    assert n.dedupe_key in known_findings(conn, "code-defects")
+
+    # Asked again after that: it stalls, and is still judged again.
+    apply_disposition(conn, n.id, Disposition.needs_evidence, reason="still unsure",
+                      now="2026-12-24T00:00:00+00:00")
+    (n,) = [f for f in list_findings(conn, state=None) if f.subject == "n.py:1"]
+    assert n.state == "stalled"
+    assert n.dedupe_key not in known_findings(conn, "code-defects")
+
+    # Not answered by a grade stored after the request from a run that
+    # started before it: that run never saw the request.
+    started("run-3", "2026-12-23T23:00:00+00:00")
+    upsert(conn, Candidate(
+        lens="code-defects", rule_id="defect", subject="n.py:1", title="t",
+        detail="d", severity=Severity.high,
+        evidence=Evidence(EvidenceKind.critique, "s", {}),
+        grade=Grade("A"), grade_reason="r",
+    ), "run-3", "2026-12-25T00:00:00+00:00")
+    assert n.dedupe_key not in known_findings(conn, "code-defects")
+    conn.close()
+
+class _BudgetWitness:
+    """Records the run budget each lens is handed."""
+
+    max_autonomy = 3
+    seen: list = []
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def supports_tier(self, tier: str) -> bool:
+        return True
+
+    def run(self, ctx: RunContext):
+        type(self).seen.append(ctx.run_budget)
+        return
+        yield  # pragma: no cover - unreachable; makes this a generator function
+
+
+def test_every_lens_in_a_run_is_handed_the_same_run_budget(tmp_path, monkeypatch):
+    """#43: one Budget for the run, carrying the configured ceiling."""
+    monkeypatch.setattr("whetstone.runner.resolve_files", lambda *a, **k: ())
+    monkeypatch.setattr(_BudgetWitness, "seen", [])
+    register(_BudgetWitness("first"))
+    register(_BudgetWitness("second"))
+    cfg = _cfg(first={}, second={})
+    cfg.budget.ceiling.usd_per_run = 0.25
+    execute_run(connect(tmp_path), cfg, tmp_path, tmp_path, tier="quick", changed_only=False)
+
+    first, second = _BudgetWitness.seen
+    assert first is not None and first is second
+    assert first.ceiling_usd == 0.25
+
+
+def test_the_first_run_sweeps_everything_and_later_runs_scope_to_the_diff(
+    tmp_path, monkeypatch
+):
+    """A first run scoped to a diff checks nothing on a clean branch, and on a
+    repository with no base branch it cannot start -- `whetstone demo` then
+    `whetstone run` failed exactly like that."""
+    asked: list[bool] = []
+
+    def _resolve(*_args, changed_only, **_kwargs):
+        asked.append(changed_only)
+        return (Path("a"),)
+
+    monkeypatch.setattr("whetstone.runner.resolve_files", _resolve)
+    register(_Stub())
+    conn = connect(tmp_path)
+    first = execute_run(conn, _cfg(stub={}), tmp_path, tmp_path, tier="quick", changed_only=True)
+    execute_run(conn, _cfg(stub={}), tmp_path, tmp_path, tier="quick", changed_only=True)
+    assert asked == [False, True]
+    assert any("first run on this project" in s for s in first.skips), first.skips
+    scope = conn.execute("SELECT scope_mode FROM runs ORDER BY started_at").fetchall()
+    assert [row[0] for row in scope] == ["full", "changed"]

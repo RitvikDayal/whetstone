@@ -31,12 +31,15 @@ matters more here because the next step after verification is opening a PR.
 
 from __future__ import annotations
 
-import subprocess
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .errors import WhetstoneError
+from .lenses.code_defects.reproduce import _bound_failure, _verdict_from
 from .sandbox import availability, run_sandboxed
+from .worktree import _git
 
 # Same ceiling reproduce.py uses for a container run.
 _TIMEOUT = 300
@@ -71,7 +74,10 @@ class Verification:
 
 
 def _run(command: str, worktree: Path, image: str) -> tuple[int, str]:
-    result = run_sandboxed(command, worktree, image, _TIMEOUT)
+    # No bytecode: a .pyc written into the mounted worktree before implement
+    # would be read back from git as part of the fix and committed with it.
+    result = run_sandboxed(command, worktree, image, _TIMEOUT,
+                           env={"PYTHONDONTWRITEBYTECODE": "1"})
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
 
@@ -128,23 +134,29 @@ def verify(
         return outcome
 
     outcome.executed = True
+    # Pinned BEFORE any test runs. A nested project has no .git of its own to
+    # mount read-only, so a test could plant one; git discovering it would
+    # then read that repository's config on the host.
+    pin = _pin(worktree)
 
     # --- 1. the reproduction must stop passing --------------------------------
     if reproduction_artifact:
-        artifact = worktree / "test_whetstone_verify_repro.py"
-        artifact.write_text(reproduction_artifact, encoding="utf-8")
-        try:
-            code, _ = _run(_select(test_command, artifact.name), worktree, image)
-        finally:
-            artifact.unlink(missing_ok=True)
-        # PASSED means the defect is still reproducible, which means it is
-        # still there. Anything else means the artifact no longer demonstrates
-        # it -- which is what a fix looks like from this direction.
-        outcome.reproduction_now_fails = code != _PASSED
-        if not outcome.reproduction_now_fails:
+        code, seen, why = replay(worktree, reproduction_artifact, test_command, image)
+        # PASSED means the defect is still there. Only `absent` -- the single
+        # test failed on its own WHETSTONE-REPRO assertion, read from pytest's
+        # report -- means it ran and no longer shows it. A crash, a collection
+        # error or a container failure is no result, and a fix that merely
+        # broke what the reproduction calls must not read as one that fixed it.
+        outcome.reproduction_now_fails = seen == "absent"
+        if code == _PASSED:
             outcome.reasons.append(
                 "the original reproduction still passes, so the defect is "
                 "still present whatever the fix claims to have changed."
+            )
+        elif seen != "absent":
+            outcome.reasons.append(
+                f"the original reproduction did not show the defect gone against "
+                f"the fix (exit {code}: {why}), so that was not observed."
             )
     else:
         outcome.reasons.append(
@@ -176,8 +188,12 @@ def verify(
     # This is the check that this project has most often shipped without: a
     # regression test that passes against the unfixed code guards nothing, and
     # nothing about running it once can tell the difference.
-    with _reverted(worktree, changed_files, keep=path):
-        without_fix, _ = _run(command, worktree, image)
+    try:
+        with _reverted(worktree, changed_files, keep=path, pin=pin):
+            without_fix, _ = _run(command, worktree, image)
+    except _Escaped as exc:
+        outcome.reasons.append(str(exc))
+        return outcome
     outcome.regression_fails_without_the_fix = without_fix == _FAILED
     if not outcome.regression_fails_without_the_fix:
         outcome.reasons.append(
@@ -200,6 +216,60 @@ def verify(
     return outcome
 
 
+def replay(
+    worktree: Path, content: str, test_command: str, image: str
+) -> tuple[int, str, str | None]:
+    """Run a reproduction artifact in *worktree*: (exit code, verdict, why).
+
+    The verdict is reproduce.py's own reading of pytest's JUnit report:
+    `reproduced` (exit 0, the defect is present), `absent` (the one test failed
+    on its WHETSTONE-REPRO assertion), or `inconclusive`. Shared by check 1
+    above and by `fixing`, which runs it BEFORE implementing: a reproduction
+    that does not pass at the base commit would make check 1 pass whatever
+    the fix does.
+    """
+    # A fresh name, created exclusively: a fixed one could delete a tracked
+    # file of that name, or follow a committed symlink out of the worktree.
+    stem = f"test_whetstone_verify_repro_{uuid.uuid4().hex[:12]}"
+    artifact = worktree / f"{stem}.py"
+    report = worktree / f"{stem}.xml"
+    artifact.touch(exist_ok=False)
+    try:
+        artifact.write_text(content, encoding="utf-8")
+        code, _ = _run(
+            f"{_select(test_command, artifact.name)} --junit-xml={report.name}",
+            worktree, image,
+        )
+        bound = _bound_failure(report)
+    finally:
+        artifact.unlink(missing_ok=True)
+        report.unlink(missing_ok=True)
+    seen, why = _verdict_from(code, bound)
+    return code, seen, why
+
+
+def _pin(worktree: Path) -> list[str]:
+    """`--git-dir`/`--work-tree` for *worktree*'s repository, or [] outside one."""
+    gitdir = _git(worktree, ["rev-parse", "--absolute-git-dir"], check=False)
+    top = _git(worktree, ["rev-parse", "--show-toplevel"], check=False)
+    return ["--git-dir", gitdir, "--work-tree", top] if gitdir and top else []
+
+
+class _Escaped(WhetstoneError):
+    """A path the host was about to write resolves outside the worktree."""
+
+
+def _inside(worktree: Path, path: Path) -> Path:
+    """*path*, refused if its directory resolves outside *worktree*. The tests
+    ran with the worktree mounted writable, so any parent may now be a link."""
+    if not path.parent.resolve().is_relative_to(worktree.resolve()):
+        raise _Escaped(
+            f"{path.parent} now resolves outside the worktree, so the fix was not "
+            "restored there and nothing was verified."
+        )
+    return path
+
+
 class _reverted:
     """Put the worktree back to HEAD for the duration, except *keep*.
 
@@ -209,36 +279,39 @@ class _reverted:
     pass by removing the thing being run.
     """
 
-    def __init__(self, worktree: Path, changed: list[str], *, keep: str) -> None:
+    def __init__(
+        self, worktree: Path, changed: list[str], *, keep: str, pin: list[str] | None = None,
+    ) -> None:
         self._worktree = worktree
+        self._pin = pin or []
         self._targets = [c for c in changed if c and c != keep]
         self._saved: dict[str, bytes | None] = {}
 
     def __enter__(self) -> None:
         for rel in self._targets:
-            path = self._worktree / rel
+            path = _inside(self._worktree, self._worktree / rel)
             self._saved[rel] = path.read_bytes() if path.is_file() else None
             # `git checkout -- <path>` restores a tracked file to HEAD; an
             # untracked one has no HEAD version, so it is removed instead.
-            result = subprocess.run(
-                ["git", "--no-optional-locks", "checkout", "HEAD", "--", rel],
-                cwd=self._worktree,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            if result.returncode != 0 and path.exists():
+            # Hardened, and pinned to the repository found before the tests ran.
+            restored = _git(self._worktree, [*self._pin, "checkout", "HEAD", "--", rel],
+                            check=False)
+            if restored is None and path.exists():
                 path.unlink()
 
     def __exit__(self, *exc: object) -> None:
         for rel, content in self._saved.items():
-            path = self._worktree / rel
+            path = _inside(self._worktree, self._worktree / rel)
             if content is None:
                 path.unlink(missing_ok=True)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
+            _inside(self._worktree, path)
+            # Reverting may have put HEAD's symlink here; writing through it
+            # would land outside the worktree. Remove the link, never its target.
+            if path.is_symlink():
+                path.unlink()
             path.write_bytes(content)
 
 
-__all__ = ["Verification", "verify"]
+__all__ = ["Verification", "replay", "verify"]

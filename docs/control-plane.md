@@ -140,8 +140,7 @@ without an explicit confirmation. It is the one decision no later run undoes.
 
 **Run** shows what a run would be held to *before* the button: the tier, the
 ceiling, and &mdash; more importantly &mdash; what that ceiling does **not**
-bound. `usd_per_run` is enforced per lens rather than per run (issue #43),
-`calls_per_day` is accepted and not enforced at all, and nothing limits how
+bound. `calls_per_day` is accepted and not enforced at all, and nothing limits how
 many runs you start. A CLI user typing `whetstone run` has friction that bounds
 the last one in practice; a button does not, so the screen says so.
 

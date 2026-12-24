@@ -44,6 +44,7 @@ import math
 import os
 import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 import jsonschema
@@ -586,7 +587,14 @@ class ClaudeCliProvider:
                 usage,
                 denials=denials,
             )
-        if mutation is not None:
+        # Only a stage whose write root IS the watched directory may change
+        # it: such a stage exists to change its worktree, and `implement()`
+        # refuses when nothing moved. Failing it here made the writer
+        # unreachable with the real CLI while every test, driving a fake,
+        # stayed green.
+        root = request.permissions.write_root
+        writes_here = root is not None and Path(root).resolve() == Path(request.cwd).resolve()
+        if mutation is not None and not writes_here:
             return failed(
                 f"the stage is read-only and the worktree changed: {mutation}",
                 usage,
@@ -599,7 +607,7 @@ class ClaudeCliProvider:
             usage=usage,
             error=None,
             denials=denials,
-            mutation=None,
+            mutation=mutation,
             turns=turns,
         )
 

@@ -12,9 +12,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .budget import Budget
 from .config.model import BoundariesConfig, LensConfig, WhetstoneConfig
 from .errors import WhetstoneError
 from .lenses.base import (
+    NOTE_MARKER,
     LensPack,
     LensRuntime,
     LensScope,
@@ -177,6 +179,30 @@ def _rendered(exc: BaseException) -> str:
     # Stripped, so a whitespace-only message is the same empty parenthetical
     # that `str(exc) or ...` was fixed to prevent, by a slower route.
     return text.strip() or "no message"
+
+
+def known_findings(conn: sqlite3.Connection, lens: str) -> dict[str, str]:
+    """dedupe_key -> state for findings a lens need not pay to judge again.
+
+    Left OUT, so they are checked again: a queued finding graded C (never
+    reproduced -- Docker may have been down) and one a person sent back with
+    `needs_evidence`, whose whole meaning is "look again". That request is
+    answered only by a grade from a run that STARTED after it: `updated_at`
+    also moves on storage and on later decisions, neither of which saw it.
+    Unanswered, it reopens the finding in any state.
+    """
+    return dict(
+        conn.execute(
+            "SELECT dedupe_key, state FROM findings WHERE lens = ? "
+            "AND NOT (state = 'queued' AND (grade IS NULL OR grade = 'C')) "
+            "AND NOT EXISTS (SELECT 1 FROM decisions d "
+            "WHERE d.finding_id = findings.id "
+            "AND d.disposition = 'needs_evidence' "
+            "AND d.decided_at >= COALESCE((SELECT started_at FROM runs "
+            "WHERE runs.id = findings.last_seen_run), ''))",
+            (lens,),
+        ).fetchall()
+    )
 
 
 def _lens_runtime(cfg: WhetstoneConfig) -> LensRuntime:
@@ -402,13 +428,35 @@ def execute_run(
                 continue
             pack = configured
 
-        scope, scope_reason = lens_scope_declaration(pack)
+        try:
+            scope, scope_reason = lens_scope_declaration(pack)
+        except Exception as exc:  # noqa: BLE001 - one pack must not end the run (#26)
+            # Reading `scope` runs pack code: a property, or the `__repr__`
+            # behind the invalid-declaration message. Same blast radius as
+            # `configure` above -- this lens is skipped, the run goes on.
+            skips.append(
+                f"{name}: reading its declared `scope` raised "
+                f"{type(exc).__name__} ({_rendered(exc)}), so this lens was "
+                "NOT run."
+            )
+            continue
         if scope_reason is not None:
             skips.append(scope_reason)
         scopes[name] = scope
         plan.append((name, lens_cfg, pack))
 
     file_scoped = [name for name, _, _ in plan if scopes[name] is LensScope.file]
+    if changed_only and file_scoped and get_last_run(conn) is None:
+        # A first run has nothing to be incremental against. Scoping it to a
+        # diff checks almost nothing on a clean branch, and on a repository
+        # with no base branch it cannot start at all -- the first thing a new
+        # user types would fail or find nothing.
+        changed_only = False
+        skips.append(
+            f"scope{NOTE_MARKER}this is the first run on this project, so every "
+            "tracked file was swept. Later runs check only what changed since "
+            f"{cfg.project.forge.base_branch!r}; pass --full to sweep again."
+        )
     if file_scoped:
         # Raises GitError on no merge base or undecodable tracked paths inside
         # the boundaries. Deliberately left to propagate rather than swallowed
@@ -512,6 +560,7 @@ def execute_run(
     # Held on `result` rather than in a local: the same value has to reach both
     # the stored row and every surface that renders the run, and a local meant
     # only the row got it -- `report` then had no way to say the run failed.
+    run_budget = Budget(ceiling_usd=cfg.budget.ceiling.usd_per_run)
     try:
         for name, lens_cfg, pack in plan:
             # `ctx.skips` stays private to this lens (the RunContext default,
@@ -532,6 +581,8 @@ def execute_run(
                 tier=tier,
                 lens_options=lens_cfg.model_dump(exclude_none=True),
                 run_id=run_id,
+                known=known_findings(conn, name),
+                run_budget=run_budget,
             )
             # `severity_floor` was validated by config and read by nothing, so
             # a configured floor silently did nothing at all. Applied here

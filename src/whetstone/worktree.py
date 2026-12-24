@@ -69,7 +69,9 @@ def _hooks_override() -> list[str]:
     return ["-c", f"core.hooksPath={_empty_hooks_dir()}"]
 
 
-def _git(root: Path, args: list[str], *, check: bool = True) -> str | None:
+def _git(
+    root: Path, args: list[str], *, check: bool = True, raw: bool = False
+) -> str | None:
     """Run git in *root*, hardened, and return stdout.
 
     `run_argv`-style: a list, never a flattened string. Flattening means the
@@ -102,7 +104,7 @@ def _git(root: Path, args: list[str], *, check: bool = True) -> str | None:
         # None, not "". A best-effort call that FAILED and one that succeeded
         # with no output are different facts, and `_remove` reports the first.
         return None
-    return completed.stdout.strip()
+    return completed.stdout if raw else completed.stdout.strip()
 
 
 def _require_a_usable_repo(repo: Path, base_ref: str) -> None:
@@ -172,6 +174,78 @@ def worktree(repo: Path, base_ref: str, *, run_id: str) -> Iterator[Path]:
         yield tree
     finally:
         _remove(repo, tree, parent, branch)
+
+
+@contextmanager
+def snapshot(project_root: Path, *, run_id: str) -> Iterator[Path]:
+    """*project_root* inside a throwaway copy of its repository AS IT IS NOW (#71).
+
+    Every tracked and untracked, non-ignored file, read from disk: uncommitted
+    edits, assume-unchanged files and submodule working trees come as they
+    are. A plain copy rather than a worktree, so no object, ref or branch is
+    created and no checkout filter runs. The project gets an EMPTY `.git`,
+    which git reads as no repository and the sandbox mounts read-only, so a
+    test can neither use git there nor plant metadata that host-side git
+    (the sentinel's `status`) would then obey. Removed when the block exits.
+    Any failure to build it is a GitError, so callers skip with a reason.
+    """
+    top = _git(project_root, ["rev-parse", "--show-toplevel"], check=False)
+    if not top:
+        raise GitError(
+            f"{project_root} is not inside a git repository, so there is no "
+            "throwaway copy of it to run in."
+        )
+    repo = Path(top).resolve()
+    relative = project_root.resolve().relative_to(repo)
+    parent = Path(tempfile.mkdtemp(prefix=f"whetstone-{run_id}-"))
+    try:
+        copy = parent / "snapshot"
+        try:
+            _copy_listed(repo, copy)
+            work = copy / relative
+            if not work.resolve().is_relative_to(copy.resolve()):
+                raise GitError(f"{relative} resolves outside the snapshot of {repo}.")
+            (work / ".git").mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise GitError(f"could not copy {repo} into a snapshot: {exc}") from exc
+        yield work
+    finally:
+        try:
+            shutil.rmtree(parent)
+        except OSError as exc:
+            warnings.warn(
+                f"the snapshot at {parent} could not be removed ({exc}). It is "
+                "Whetstone's own temporary copy; delete it by hand.",
+                stacklevel=3,
+            )
+
+
+def _copy_listed(repo: Path, dest: Path) -> None:
+    """Copy what git lists in *repo* into *dest*, recursing into submodules."""
+    listed = _git(
+        repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], raw=True
+    )
+    real = repo.resolve()
+    names = sorted(set(filter(None, (listed or "").split("\0"))))
+    for name in names:
+        src, target = repo / name, dest / name
+        # A parent that is a link would carry the read, and the write into the
+        # copy, somewhere else. Only a leaf may be a link; it is copied as one.
+        if src.parent.resolve() != real / Path(name).parent:
+            raise GitError(f"{name} is reached through a linked directory.")
+        if src.is_symlink() or src.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target, follow_symlinks=False)
+        elif (src / ".git").exists():
+            _copy_listed(src, target)
+        elif (
+            src.is_dir()
+            and any(src.iterdir())
+            # A file replaced by a directory: its contents are listed on their own.
+            and not any(n.startswith(f"{name}/") for n in names)
+        ):
+            raise GitError(f"{name} holds files but no .git, so it cannot be copied.")
+        # Anything else is listed but absent: deleted, or outside a sparse checkout.
 
 
 def _remove(repo: Path, tree: Path, parent: Path, branch: str) -> None:

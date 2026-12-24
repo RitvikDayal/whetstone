@@ -434,3 +434,21 @@ def test_the_grade_is_untouched_by_a_disposition(tmp_path, one_finding):
     conn, fid = one_finding(tmp_path)
     apply(conn, fid, Disposition.reject, reason="wont fix", now=NOW)
     assert list_findings(conn)[0].grade == "A"
+
+
+def test_a_decision_on_a_stale_read_is_refused_and_records_nothing(tmp_path, one_finding):
+    """The fix's implement decision is made on what it read at the start; a
+    person's decision since then stands, checked inside the same lock."""
+    conn, finding_id = one_finding(tmp_path)
+    (before,) = list_findings(conn)
+    apply(conn, finding_id, Disposition.defer, wake="2027-01-01", now="2026-12-22T01:00:00+00:00")
+    with pytest.raises(DispositionError, match="changed after it was read"):
+        apply(conn, finding_id, Disposition.implement, now="2026-12-22T02:00:00+00:00",
+              unchanged_since=before.updated_at)
+    (after,) = list_findings(conn, state=None)
+    assert after.state == Disposition.defer.resulting_state
+    assert conn.execute(
+        "SELECT COUNT(*) FROM decisions WHERE disposition = 'implement'").fetchone()[0] == 0
+    (fresh,) = list_findings(conn, state=None)
+    assert apply(conn, finding_id, Disposition.implement, now="2026-12-22T03:00:00+00:00",
+                 unchanged_since=fresh.updated_at)

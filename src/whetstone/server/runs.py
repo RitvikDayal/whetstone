@@ -31,6 +31,7 @@ import re
 import secrets
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,12 @@ _FIRST_EVENT_TIMEOUT = 60.0
 # How often the tail re-reads. Long enough not to spin, short enough that a
 # lens finishing feels immediate.
 _POLL_SECONDS = 0.2
+
+# How often a fix says it is still alive. Well inside `_FIRST_EVENT_TIMEOUT`.
+_HEARTBEAT_SECONDS = 10.0
+
+# The only events that can be last in a stream.
+_TERMINAL = ("run_finished", "fix_finished", "error")
 
 
 class UnknownRunError(WhetstoneError):
@@ -132,6 +139,71 @@ def start(
     thread closes in its own `finally`. That is why this is not a `with`
     statement: the lock outlives this function by design.
     """
+
+    def work(conn, log: _EventLog) -> None:
+        execute_run(
+            conn,
+            config,
+            project_root,
+            state_root,
+            tier=tier,
+            changed_only=changed_only,
+            on_event=log.write,
+        )
+
+    return _spawn(state_root, work, name="run")
+
+
+def start_fix(
+    *,
+    config: WhetstoneConfig,
+    project_root: Path,
+    state_root: Path,
+    finding_id: str,
+) -> str:
+    """Start `fix_finding` on its own thread under the same run lock as a run.
+
+    The same lock because a fix and a run both write the store and both spend
+    against the model, and the CLI's `fix` already takes it. Events are
+    `fix_started`, `progress` every few seconds, then `fix_finished` carrying
+    the outcome -- or `error`.
+    """
+    from ..config.loader import find_config, load_config
+    from ..fixing import fix_finding
+    from ..store.findings import list_findings
+
+    def work(conn, log: _EventLog) -> None:
+        # Re-read: a `never_touch` added after `whetstone ui` started must bind
+        # this fix exactly as it binds a fix started from the CLI now.
+        current = load_config(find_config(project_root))
+        matches = [f for f in list_findings(conn, state=None) if f.id == finding_id]
+        if not matches:
+            raise WhetstoneError(f"no finding has the id {finding_id!r}.")
+        log.write({"kind": "fix_started", "finding_id": finding_id})
+        done = threading.Event()
+
+        def _beat() -> None:
+            # A fix is one long model call with nothing to report midway, and
+            # `tail` gives up after 60 seconds of silence.
+            began = time.monotonic()
+            while not done.wait(_HEARTBEAT_SECONDS):
+                log.write({"kind": "progress", "elapsed": round(time.monotonic() - began)})
+
+        beat = threading.Thread(target=_beat, name="whetstone-fix-beat", daemon=True)
+        beat.start()
+        try:
+            outcome = fix_finding(conn, current, project_root, state_root, matches[0])
+        finally:
+            done.set()
+            # Joined, so no `progress` can land after the terminal event.
+            beat.join()
+        log.write({"kind": "fix_finished", "outcome": asdict(outcome)})
+
+    return _spawn(state_root, work, name="fix")
+
+
+def _spawn(state_root: Path, work, *, name: str) -> str:
+    """Take the run lock, run *work(conn, log)* on its own thread, return the ticket."""
     ticket = new_ticket()
     log = _EventLog(events_path(state_root, ticket))
 
@@ -146,15 +218,7 @@ def start(
             # across threads, and the request handler's connection belongs to a
             # request that has already returned.
             with contextlib.closing(connect(state_root)) as conn:
-                execute_run(
-                    conn,
-                    config,
-                    project_root,
-                    state_root,
-                    tier=tier,
-                    changed_only=changed_only,
-                    on_event=log.write,
-                )
+                work(conn, log)
         except BaseException as exc:  # noqa: BLE001 - the watcher must be told
             # A run that dies has to close its own stream, or every client
             # watching it waits forever on a `run_finished` that is not coming.
@@ -173,7 +237,7 @@ def start(
 
     try:
         threading.Thread(
-            target=_run, name=f"whetstone-run-{ticket}", daemon=True
+            target=_run, name=f"whetstone-{name}-{ticket}", daemon=True
         ).start()
     except BaseException:
         # `Thread.start()` raises RuntimeError when the process cannot create
@@ -209,7 +273,7 @@ def tail(path: Path, *, stop: threading.Event | None = None):
     docstring said "retried", which the code has never done; the claim was
     wrong, not the behaviour.
 
-    Terminates on `run_finished` or `error`, which are the only two events that
+    Terminates on `run_finished`, `fix_finished` or `error`, the only events that
     can be last. A stream that never terminates holds a request open for the
     life of the server.
     """
@@ -243,7 +307,7 @@ def tail(path: Path, *, stop: threading.Event | None = None):
                     yield {"kind": "error", "error": f"unreadable event: {line[:200]}"}
                     return
                 yield event
-                if event.get("kind") in ("run_finished", "error"):
+                if event.get("kind") in _TERMINAL:
                     return
 
         if time.monotonic() > deadline:

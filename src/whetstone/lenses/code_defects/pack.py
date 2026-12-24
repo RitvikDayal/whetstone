@@ -35,19 +35,24 @@ The estimator is fit to this after Task 10. The predecessor's estimates were
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from ...budget import Budget, BudgetedProvider, write_cost_record
-from ...errors import LensError, WhetstoneError
+from ...errors import GitError, LensError, WhetstoneError
 from ...severity import Severity
+from ...worktree import snapshot
 from ..base import (
+    NOTE_MARKER,
     Candidate,
     Evidence,
     EvidenceKind,
     LensRuntime,
     LensScope,
     RunContext,
+    dedupe_key,
 )
 from .falsify import falsify
 from .grade import Grade, grade_finding
@@ -173,7 +178,7 @@ class CodeDefectsPack:
             ctx.skip(f"code-defects: {exc} No stage of this lens ran.")
             return []
 
-        budget = Budget(ceiling_usd=self.ceiling_usd)
+        budget = Budget(ceiling_usd=self.ceiling_usd, parent=ctx.run_budget)
         self._report_budget_gaps(ctx)
         budgeted = BudgetedProvider(provider, budget, subject="(hunt)")
 
@@ -201,7 +206,7 @@ class CodeDefectsPack:
             # has to the user, and losing the reason an empty hunt gives would
             # put an honest "I read it and found nothing" back where it is
             # indistinguishable from a stage that declined.
-            ctx.skip(f"code-defects: hunt reported (not a skip) -- {note}")
+            ctx.skip(f"code-defects: hunt{NOTE_MARKER}{note}")
 
         carried = self._carried(ctx, result.candidates)
         if self.test_command is None and carried:
@@ -213,23 +218,48 @@ class CodeDefectsPack:
             )
 
         found: list[Candidate] = []
-        for index, candidate in enumerate(carried):
-            stop = budget.reason()
-            if stop is not None:
-                ctx.skip(self._not_reached(carried[index:], budget, stop))
-                break
-            recorded = self._one(ctx, candidate, budgeted)
-            if recorded is not None:
-                found.append(recorded)
+        with contextlib.ExitStack() as stack:
+            work = self._snapshot(ctx, carried, stack)
+            # Reproductions run writable, so on a snapshot, never the checkout (#71).
+            staged = ctx if work is None else dataclasses.replace(ctx, project_root=work)
+            for index, candidate in enumerate(carried):
+                stop = budget.reason()
+                if stop is not None:
+                    ctx.skip(self._not_reached(carried[index:], budget, stop))
+                    break
+                recorded = self._one(staged, candidate, budgeted, executable=work is not None)
+                if recorded is not None:
+                    found.append(recorded)
         return found
 
+    def _snapshot(
+        self, ctx: RunContext, carried: list[dict[str, Any]], stack: contextlib.ExitStack
+    ):
+        """The project inside a throwaway snapshot, or None if there is none."""
+        if self.test_command is None or not carried:
+            return None
+        try:
+            return stack.enter_context(snapshot(ctx.project_root, run_id=f"{ctx.run_id}-repro"))
+        except GitError as exc:
+            ctx.skip(
+                f"code-defects: {exc} Reproductions run writable, so none was "
+                "executed on the checkout itself, and no finding from this run "
+                "can be graded above C."
+            )
+            return None
+
     def _one(
-        self, ctx: RunContext, candidate: dict[str, Any], budgeted: BudgetedProvider
+        self,
+        ctx: RunContext,
+        candidate: dict[str, Any],
+        budgeted: BudgetedProvider,
+        *,
+        executable: bool = True,
     ) -> Candidate | None:
         subject = str(candidate.get("subject"))
         budgeted.subject = subject
 
-        reproduction, skips = self._reproduce(ctx, candidate, budgeted)
+        reproduction, skips = self._reproduce(ctx, candidate, budgeted, executable)
         for reason in skips:
             ctx.skip(f"code-defects [{subject}]: {reason}")
 
@@ -265,9 +295,13 @@ class CodeDefectsPack:
         return self._candidate(ctx, candidate, reproduction, verdict, grade, why)
 
     def _reproduce(
-        self, ctx: RunContext, candidate: dict[str, Any], budgeted: BudgetedProvider
+        self,
+        ctx: RunContext,
+        candidate: dict[str, Any],
+        budgeted: BudgetedProvider,
+        executable: bool = True,
     ) -> tuple[dict[str, Any], list[str]]:
-        if self.test_command is None:
+        if self.test_command is None or not executable:
             # Not a wasted model call. Without a test command the artifact could
             # never be executed, so asking for one buys nothing and costs money.
             # The reason was recorded once, in `_pipeline`.
@@ -304,7 +338,20 @@ class CodeDefectsPack:
         this pipeline cannot record without inventing a value for it.
         """
         carried: list[dict[str, Any]] = []
+        known: list[str] = []
+        keys: set[str] = set()
         for candidate in candidates:
+            # THE LEDGER AS A BASELINE. Reproducing and falsifying a finding the
+            # store already holds was measured at 72% of one run's spend, and a
+            # re-judgement can only flip a verdict a human may already have
+            # acted on (#33). Skipped before any paid stage, and named.
+            # Two hunt angles reporting one subject are one finding to the
+            # store, so the second is "already known" within this run too.
+            key = dedupe_key(self.name, _RULE_ID, str(candidate.get("subject")))
+            state = ctx.known.get(key) or ("found twice this run" if key in keys else None)
+            if state is not None:
+                known.append(f"{candidate.get('subject')} ({state})")
+                continue
             declared = candidate.get("severity")
             severity = _SEVERITY_FROM_MODEL.get(str(declared))
             title = str(candidate.get("title"))
@@ -327,7 +374,16 @@ class CodeDefectsPack:
                     f"not absent -- re-run at tier deep to have it checked."
                 )
                 continue
+            keys.add(key)
             carried.append(candidate)
+        if known:
+            ctx.skip(
+                f"code-defects: {len(known)} candidate(s) are already in the "
+                f"queue and were not reproduced or falsified again: "
+                f"{'; '.join(known)}. A rejection is permanent. To have an "
+                f"open one judged again, `whetstone decide <id> needs_evidence "
+                f"--reason \"<what is missing>\"`."
+            )
         return carried
 
     def _not_reached(

@@ -382,3 +382,69 @@ def test_the_checks_that_execute_nothing_still_run(tmp_path):
         for r in run_doctor(_cfg(), tmp_path, tmp_path, execute_commands=False)
     }
     assert {"git", "state path"} <= names
+
+
+def _model_cfg(**options) -> WhetstoneConfig:
+    from whetstone.config.model import LensConfig
+
+    return WhetstoneConfig(
+        project=ProjectConfig(name="demo"),
+        lenses={"code-defects": LensConfig(options=options)},
+    )
+
+
+def _by_name(results, name):
+    (match,) = [r for r in results if r.name == name]
+    return match
+
+
+def test_no_model_lens_means_the_model_and_sandbox_checks_are_skipped(tmp_path):
+    results = run_doctor(_cfg(), tmp_path, tmp_path)
+    assert _by_name(results, "model").skipped
+    assert _by_name(results, "sandbox").skipped
+
+
+def test_a_missing_claude_cli_fails_and_says_what_to_install(tmp_path, monkeypatch):
+    import whetstone.doctor as doctor
+
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None if name == "claude" else "x")
+    result = _by_name(run_doctor(_model_cfg(), tmp_path, tmp_path), "model")
+    assert not result.ok and "Claude Code" in result.detail
+
+
+def test_no_sandbox_image_fails_before_any_run_is_paid_for(tmp_path):
+    result = _by_name(run_doctor(_model_cfg(), tmp_path, tmp_path), "sandbox")
+    assert not result.ok and "sandbox image" in result.detail
+
+
+def test_a_sandbox_image_that_does_not_exist_fails(tmp_path, monkeypatch):
+    import whetstone.doctor as doctor
+    from whetstone._subprocess import ShellResult
+
+    monkeypatch.setattr(doctor, "availability", lambda image: None)
+    monkeypatch.setattr(
+        doctor, "run_argv", lambda *a, **k: ShellResult(1, "", "No such image", False)
+    )
+    result = _by_name(run_doctor(_model_cfg(sandbox_image="nope:1"), tmp_path, tmp_path), "sandbox")
+    assert not result.ok and "does not exist" in result.detail
+
+
+def test_a_non_claude_provider_does_not_need_the_claude_cli(tmp_path, monkeypatch):
+    """The check ignored `model.provider`, so a plugin user without `claude`
+    on PATH was told doctor failed for a CLI their lenses never call."""
+    import whetstone.doctor as doctor
+    from whetstone.provider import registry
+
+    cfg = _model_cfg(sandbox_image="img")
+    cfg = cfg.model_copy(update={"model": cfg.model.model_copy(update={"provider": "other"})})
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    monkeypatch.setattr(registry, "get_provider", lambda name: object())
+
+    assert doctor._check_model(cfg).ok
+
+    def missing(name):
+        raise registry.ProviderError(f"no provider named {name!r}.")
+
+    monkeypatch.setattr(registry, "get_provider", missing)
+    result = doctor._check_model(cfg)
+    assert not result.ok and "other" in result.detail
