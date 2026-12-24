@@ -238,7 +238,7 @@ function Diff({ text }: { text: string }) {
   )
 }
 
-function Attempt({ fix, open }: { fix: FixRecord; open: boolean }) {
+function Attempt({ fix, open, latest }: { fix: FixRecord; open: boolean; latest: boolean }) {
   return (
     <details className={fix.verified ? 'attempt verified' : 'attempt'} open={open}>
       <summary>
@@ -255,7 +255,7 @@ function Attempt({ fix, open }: { fix: FixRecord; open: boolean }) {
           <li key={i}>{r}</li>
         ))}
       </ul>
-      {fix.branch && (
+      {fix.branch && latest && (
         <p className="branch">
           Kept as branch <code>{fix.branch}</code>. Nothing was pushed; review it
           with <code>git diff HEAD...{fix.branch}</code>.
@@ -287,7 +287,12 @@ function Fixes({
     setError(null)
     apiGet<FixRecord[]>(`api/findings/${finding.id}/fixes`, token)
       .then((rows) => live && setFixes(rows))
-      .catch(() => live && setFixes([]))
+      .catch((exc: unknown) => {
+        if (!live) return
+        // Not an empty history: one that could not be read says so.
+        setFixes([])
+        setError(`could not read earlier fix attempts: ${exc instanceof ApiError ? exc.message : String(exc)}`)
+      })
     return () => {
       live = false
     }
@@ -350,21 +355,21 @@ function Fixes({
           </button>
           <span className="muted">
             Written in a throwaway worktree, kept only if the reproduction stops
-            failing and a new regression test fails without it. Your checkout is
-            never touched.
+            showing the bug and a new regression test fails without the fix and
+            passes with it. Your checkout is never touched.
           </span>
         </div>
       ) : (
         <p className="muted">
-          Only a finding with an executed reproduction can be fixed &mdash; without
-          one there is nothing to verify a fix against.
+          Only a finding whose reproduction ran and showed the bug can be fixed
+          &mdash; without one there is nothing to verify a fix against.
         </p>
       )}
       {error && <p className="error">{error}</p>}
       {fixes && fixes.length > 0 && (
         <div className="attempts">
           {fixes.map((fix, i) => (
-            <Attempt key={fix.patch ?? i} fix={fix} open={i === 0} />
+            <Attempt key={fix.patch ?? i} fix={fix} open={i === 0} latest={i === 0} />
           ))}
         </div>
       )}
@@ -385,7 +390,8 @@ function Detail({
   onChanged: () => void
 }) {
   const proof = useMemo(() => readProof(finding.evidence), [finding.evidence])
-  const fixable = finding.lens === 'code-defects' && proof.executed && proof.test !== null && !finding.killed
+  const fixable =
+    finding.lens === 'code-defects' && proof.executed && proof.reproduced && proof.test !== null && !finding.killed
 
   return (
     <article className="sheet" aria-label="Finding detail">
@@ -436,7 +442,7 @@ function Detail({
             <span className={proof.executed && proof.reproduced ? 'pill pill-ok' : 'pill'}>
               {proof.executed
                 ? proof.reproduced
-                  ? 'ran in a sandbox and failed as predicted'
+                  ? 'ran in a sandbox and showed the bug'
                   : 'ran, did not reproduce'
                 : 'written, not run'}
             </span>
@@ -606,8 +612,11 @@ export default function Findings({
 
         {findings.length === 0 ? (
           <div className="empty">
-            {run && run.skips.length > 0 ? (
-              <p>No open findings &mdash; but see above: this run did not check everything.</p>
+            {run && (run.skips.length > 0 || run.notes.length > 0) ? (
+              <p>
+                No open findings &mdash; but read the {run.skips.length > 0 ? 'list' : 'notes'} above
+                first: {run.skips.length > 0 ? 'this run did not check everything' : 'they can say what was not looked at'}.
+              </p>
             ) : run ? (
               <p>No open findings. Every candidate was proven false, or nothing looked wrong.</p>
             ) : (

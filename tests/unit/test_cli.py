@@ -1684,9 +1684,11 @@ def test_report_refuses_an_unknown_format(tmp_path):
     assert result.exit_code == 1
 
 
-def test_progress_spinners_are_ascii_so_a_cp1252_console_can_print_them():
+def test_progress_spinners_are_ascii_so_a_cp1252_console_can_print_them(monkeypatch):
     """Rich's default spinner is braille, and printing it to a cp1252 console
-    raised UnicodeEncodeError and ended `whetstone debug` mid-run."""
+    raised UnicodeEncodeError and ended `whetstone debug` mid-run. Asserted on
+    the spinner `_working` actually hands Rich, and on every status call
+    going through `_working`."""
     import re
     from pathlib import Path
 
@@ -1694,10 +1696,31 @@ def test_progress_spinners_are_ascii_so_a_cp1252_console_can_print_them():
 
     import whetstone.cli as cli
 
-    frames = SPINNERS[cli._SPINNER]["frames"]
-    assert all(frame.isascii() for frame in frames), frames
+    asked: list[str] = []
+    monkeypatch.setattr(
+        cli.console, "status", lambda message, spinner="dots", **_: asked.append(spinner)
+    )
+    cli._working("step")
+    (spinner,) = asked
+    assert all(frame.isascii() for frame in SPINNERS[spinner]["frames"]), spinner
     source = Path(cli.__file__).read_text(encoding="utf-8")
-    assert not re.search(r"console\.status\((?![^)]*_SPINNER)", source)
+    assert len(re.findall(r"console\.status\(", source)) == 1, "status outside _working"
+
+
+def test_a_line_the_console_cannot_encode_is_replaced_not_raised(monkeypatch):
+    """A verified patch containing a snowman crashed the cp1252 console while
+    printing the diff, before the branch and cost were shown."""
+    import whetstone.cli as cli
+
+    monkeypatch.setattr(type(cli.console), "encoding", property(lambda self: "cp1252"))
+    assert cli._shown('return "\u2603"') == 'return "?"'
+
+
+def test_a_demo_directory_with_a_space_is_quoted_in_the_next_steps():
+    import whetstone.cli as cli
+
+    assert cli._quoted("my demo") == '"my demo"'
+    assert cli._quoted("demo") == "demo"
 
 
 def test_a_path_under_home_prints_with_a_tilde_and_a_lookalike_does_not(monkeypatch, tmp_path):

@@ -15,3 +15,14 @@ def test_a_note_from_a_stage_is_not_reported_as_unchecked_work():
     )
     assert view["skips"] == [gap]
     assert view["notes"] == [note]
+
+
+def test_a_skip_that_quotes_the_marker_is_still_a_skip():
+    """A finding titled with the marker text moved a genuine coverage gap
+    into the notes, where nobody reads it as one."""
+    from whetstone.lenses.base import NOTE_MARKER, split_notes
+
+    gap = f"code-defects: falsify skipped 'Parser{NOTE_MARKER}fails' at tier standard"
+    note = f"code-defects: hunt{NOTE_MARKER}looked at catalog.py only"
+
+    assert split_notes([gap, note]) == ([gap], [note])

@@ -42,6 +42,14 @@ from .store.findings import FindingState, list_findings
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
+def _shown(text: str) -> str:
+    """*text* made printable AND encodable by this console. File contents and
+    model prose can hold any character; a cp1252 console raises on one it
+    cannot encode, mid-output. The artifacts on disk keep the original."""
+    encoding = console.encoding or "utf-8"
+    return _printable(text).encode(encoding, "replace").decode(encoding)
+
+
 def _printable(text: str) -> str:
     """*text* with any terminal control character rendered visible and inert.
 
@@ -202,7 +210,7 @@ def demo(directory: Path = _DemoDirArgument, no_image: bool = _NoImageOption) ->
     for line in lines:
         console.print(escape(_printable(line)), soft_wrap=True)
     console.print(
-        f"\nNext:\n  cd {escape(_printable(str(directory)))}\n"
+        f"\nNext:\n  cd {escape(_printable(_quoted(str(directory))))}\n"
         "  whetstone run          [dim]# find the bugs and prove each one[/dim]\n"
         '  whetstone debug "discounted(100, 10) returns 110, not 90" --where catalog.py --fix\n'
         "  whetstone ui           [dim]# the queue, the proof, the fixes[/dim]"
@@ -543,6 +551,11 @@ def _working(message: str):
 _SPINNER = "line"
 
 
+def _quoted(path: str) -> str:
+    """*path* as one shell argument in POSIX shells, cmd and PowerShell alike."""
+    return f'"{path}"' if any(c.isspace() for c in path) else path
+
+
 def _home(path: object) -> str:
     """*path* with the home directory shown as `~`: shorter, and a screenshot
     of the output does not carry the user's account name."""
@@ -563,9 +576,8 @@ def _print_proof(evidence: dict) -> None:
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
             style = "red" if key == "actual" else "dim"
-            console.print(
-                f"  [{style}]{label:<9}[/{style}]{escape(_printable(value))}", highlight=False
-            )
+            text = escape(_shown(value))
+            console.print(f"  [{style}]{label:<9}[/{style}]{text}", highlight=False)
 
 
 def _print_patch(path: object, limit: int = 40) -> None:
@@ -582,7 +594,7 @@ def _print_patch(path: object, limit: int = 40) -> None:
             else "cyan" if line.startswith("@@")
             else None
         )
-        text = escape(_printable(line))
+        text = escape(_shown(line))
         # highlight=False: Rich's repr highlighter would recolour numbers and
         # names inside the code, drowning the + and - that are the point.
         console.print(
@@ -594,7 +606,7 @@ def _print_patch(path: object, limit: int = 40) -> None:
 
 def _print_fix(outcome) -> None:
     if outcome.summary:
-        console.print(f"\n{escape(_printable(outcome.summary))}", highlight=False)
+        console.print(f"\n{escape(_shown(outcome.summary))}", highlight=False)
     for reason in outcome.reasons:
         console.print(f"  - {_printable(reason)}", markup=False)
     if outcome.verified and outcome.patch:
@@ -645,9 +657,11 @@ def debug(
                 f"{row.id[:_ID_PREFIX]}  {_grade_cell(row.grade)}  "
                 f"{escape(_printable(row.subject))}  {escape(_printable(row.grade_reason or ''))}"
             )
-            _print_proof(row.evidence)
             if row.grade != str(Grade.A):
                 raise typer.Exit(code=1)
+            # Only once the controller has reproduced it: before that, expected
+            # and actual are the model's claim, not something that happened.
+            _print_proof(row.evidence)
             if fix:
                 with _working(_FIXING):
                     outcome = fix_finding(conn, cfg, project_root, root, row)

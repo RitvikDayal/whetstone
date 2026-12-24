@@ -222,6 +222,15 @@ def _check_model(cfg: WhetstoneConfig) -> CheckResult:
     using = [name for name in _MODEL_LENSES if _enabled(cfg, name)]
     if not using:
         return CheckResult("model", True, "no model-driven lens is enabled.", True)
+    name = cfg.model.provider or "claude-cli"
+    if name != "claude-cli":
+        from .provider.registry import ProviderError, get_provider
+
+        try:
+            get_provider(name)
+        except ProviderError as exc:
+            return CheckResult("model", False, str(exc))
+        return CheckResult("model", True, f"provider {name!r} is installed.")
     found = shutil.which("claude")
     if found is None:
         return CheckResult(
@@ -248,6 +257,11 @@ def _check_sandbox(cfg: WhetstoneConfig, project_root: Path) -> CheckResult:
     if blocked is not None:
         return CheckResult("sandbox", False, blocked.reason)
     probe = run_argv(["docker", "image", "inspect", str(image)], cwd=project_root, timeout=60)
+    if probe.timed_out:
+        return CheckResult("sandbox", False, f"`docker image inspect {image}` timed out.")
+    if probe.returncode != 0 and "no such image" not in (probe.stderr or "").lower():
+        detail = (probe.stderr or probe.stdout or "").strip()[-300:]
+        return CheckResult("sandbox", False, f"could not inspect {image!r}: {detail}")
     if probe.returncode != 0:
         return CheckResult(
             "sandbox",

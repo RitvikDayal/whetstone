@@ -106,6 +106,8 @@ def _non_string_key(value: object) -> tuple[object] | None:
 # it is not work left undone: the stage ran and this is what it said. Surfaces
 # split on this marker so a note never reads as "not everything was checked".
 NOTE_MARKER = " reported (not a skip) -- "
+# Every producer of notes, by the prefix it writes before the marker.
+NOTE_SOURCES = frozenset({"code-defects: hunt", "rendered-ui: drive", "scope"})
 
 
 def split_notes(skips: Iterator[str] | tuple[str, ...] | list[str]) -> tuple[list[str], list[str]]:
@@ -113,7 +115,10 @@ def split_notes(skips: Iterator[str] | tuple[str, ...] | list[str]) -> tuple[lis
     real: list[str] = []
     notes: list[str] = []
     for skip in skips:
-        (notes if NOTE_MARKER in skip else real).append(skip)
+        source, marker, _ = skip.partition(NOTE_MARKER)
+        # The SOURCE decides, not the text: a skip quoting a title or a path
+        # that happens to contain the marker is still a skip.
+        (notes if marker and source in NOTE_SOURCES else real).append(skip)
     return real, notes
 
 

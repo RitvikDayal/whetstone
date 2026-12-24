@@ -505,8 +505,8 @@ def _patch_text(directory: Path, patch: object) -> str | None:
     # a path read out of a file is not trusted to stay where it was written.
     if not isinstance(patch, str):
         return None
-    path = Path(patch)
-    if path.parent.resolve() != directory.resolve() or not path.is_file():
+    path = Path(patch).resolve()
+    if path.parent != directory.resolve() or not path.is_file():
         return None
     with path.open("rb") as handle:
         data = handle.read(_PATCH_PREVIEW_BYTES + 1)

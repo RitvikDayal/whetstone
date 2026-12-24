@@ -427,3 +427,24 @@ def test_a_sandbox_image_that_does_not_exist_fails(tmp_path, monkeypatch):
     )
     result = _by_name(run_doctor(_model_cfg(sandbox_image="nope:1"), tmp_path, tmp_path), "sandbox")
     assert not result.ok and "does not exist" in result.detail
+
+
+def test_a_non_claude_provider_does_not_need_the_claude_cli(tmp_path, monkeypatch):
+    """The check ignored `model.provider`, so a plugin user without `claude`
+    on PATH was told doctor failed for a CLI their lenses never call."""
+    import whetstone.doctor as doctor
+    from whetstone.provider import registry
+
+    cfg = _model_cfg(sandbox_image="img")
+    cfg = cfg.model_copy(update={"model": cfg.model.model_copy(update={"provider": "other"})})
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    monkeypatch.setattr(registry, "get_provider", lambda name: object())
+
+    assert doctor._check_model(cfg).ok
+
+    def missing(name):
+        raise registry.ProviderError(f"no provider named {name!r}.")
+
+    monkeypatch.setattr(registry, "get_provider", missing)
+    result = doctor._check_model(cfg)
+    assert not result.ok and "other" in result.detail

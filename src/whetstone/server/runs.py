@@ -168,10 +168,14 @@ def start_fix(
     `fix_started`, `progress` every few seconds, then `fix_finished` carrying
     the outcome -- or `error`.
     """
+    from ..config.loader import find_config, load_config
     from ..fixing import fix_finding
     from ..store.findings import list_findings
 
     def work(conn, log: _EventLog) -> None:
+        # Re-read: a `never_touch` added after `whetstone ui` started must bind
+        # this fix exactly as it binds a fix started from the CLI now.
+        current = load_config(find_config(project_root))
         matches = [f for f in list_findings(conn, state=None) if f.id == finding_id]
         if not matches:
             raise WhetstoneError(f"no finding has the id {finding_id!r}.")
@@ -188,7 +192,7 @@ def start_fix(
         beat = threading.Thread(target=_beat, name="whetstone-fix-beat", daemon=True)
         beat.start()
         try:
-            outcome = fix_finding(conn, config, project_root, state_root, matches[0])
+            outcome = fix_finding(conn, current, project_root, state_root, matches[0])
         finally:
             done.set()
             # Joined, so no `progress` can land after the terminal event.

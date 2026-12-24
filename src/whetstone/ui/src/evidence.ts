@@ -46,11 +46,13 @@ export function readProof(evidence: unknown): Proof {
   const artifact = obj(payload.artifact)
   const falsify = obj(data.falsify)
 
-  const costs = [
-    num(obj(data.hunt_provenance).cost_usd),
-    num(obj(repro.provenance).cost_usd),
-    num(obj(falsify.provenance).cost_usd),
-  ].filter((c): c is number => c !== null)
+  // A stage that ran but could not measure its cost makes the total unknown:
+  // summing only the measured ones would understate it with no warning.
+  const stages = [data.hunt_provenance, repro.provenance, falsify.provenance].filter(
+    (p) => p !== undefined && p !== null,
+  )
+  const costs = stages.map((p) => num(obj(p).cost_usd))
+  const measured = costs.every((c) => c !== null)
 
   return {
     observation: str(data.observation),
@@ -66,7 +68,7 @@ export function readProof(evidence: unknown): Proof {
     uncertainty: strs(falsify.remaining_uncertainty),
     survived: typeof falsify.confirmed === 'boolean' ? falsify.confirmed : null,
     confidence: num(data.model_confidence),
-    costUsd: costs.length ? costs.reduce((a, b) => a + b, 0) : null,
+    costUsd: costs.length && measured ? costs.reduce((a: number, b) => a + (b ?? 0), 0) : null,
     summary: str(root.summary),
   }
 }

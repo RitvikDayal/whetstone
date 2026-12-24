@@ -969,3 +969,16 @@ button.ghost:hover:not(:disabled) {
 .departed {
   margin: 1rem 0 0;
 }
+
+/* Long paths and identifiers wrap instead of widening the pane. */
+.finding .title,
+.finding .subject,
+.finding-head .title,
+.finding-head .subject,
+.prose,
+.why,
+.banner li,
+.reasons li {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

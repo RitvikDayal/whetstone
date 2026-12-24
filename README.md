@@ -17,14 +17,15 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ui-dark.png">
-  <img src="docs/images/ui-light.png" alt="The Whetstone control plane: a list of proven bugs on the left; on the right, the selected bug's expected and actual behaviour, the failing test that proves it, the falsifier's best argument against it, and a verified fix as a diff.">
+  <img src="docs/images/ui-light.png" alt="The Whetstone control plane: a list of proven bugs on the left; on the right, the selected bug's expected and actual behaviour, the test that proves it, the falsifier's best argument against it, and a verified fix as a diff.">
 </picture>
 
 Most AI code tools give you an opinion: "this looks like a bug". Whetstone gives you
-evidence. Every bug it reports comes with a test that **fails on your code right now**,
-run inside a locked-down container. A second model then tries to argue it away, and
-only what survives gets an **A**. Ask it to fix one, and the fix is kept only if the
-failing test starts passing **and** a new regression test fails without the fix.
+evidence. Every bug it reports comes with a test that **shows the bug on your code right
+now**, run inside a locked-down container. A second model then tries to argue it away,
+and only what survives gets an **A**. Ask it to fix one, and the fix is kept only if that
+test stops showing the bug **and** a new regression test fails without the fix and passes
+with it.
 
 | | AI code reviewers | Static analysis + AI autofix | **Whetstone** |
 |---|---|---|---|
@@ -32,7 +33,7 @@ failing test starts passing **and** a new regression test fails without the fix.
 | Fix verified by a test that fails without it | no | rescan only | **yes** |
 | Tries to refute its own findings | no | no | **yes, a separate falsifier** |
 | Runs on your machine, on your code as it is now | rarely | some | **yes, uncommitted edits included** |
-| Hard spend cap per run | no | n/a | **yes** |
+| Spend ceiling per run | no | n/a | **yes, checked before every model call** |
 | Touches your checkout or pushes | some do | some do | **never** |
 
 ## Try it in two minutes
@@ -67,7 +68,7 @@ In the UI, **Fix it** does the same from the finding you are reading, and shows 
 verified diff:
 
 <p align="center">
-  <img src="docs/images/ui-fix.png" width="720" alt="The Fix section of a finding in the Whetstone UI: a verified fix, its summary, the local branch it was kept on, and the diff that changes end = start + per_page + 1 to end = start + per_page, plus a new regression test.">
+  <img src="docs/images/ui-fix.png" width="720" alt="The Fix section of a finding in the Whetstone UI: a verified fix, its summary, the local branch it was kept on, and the diff that swaps clamp's max(high, min(low, value)) for max(low, min(high, value)), plus a new regression test.">
 </p>
 
 ## How it works
@@ -89,8 +90,10 @@ flowchart LR
   copy of your project mounted. A model's confidence is recorded and never used.
 - **Findings you rejected stay rejected.** Decisions survive re-runs, and a finding
   already in the queue is not paid for twice.
-- **Spend is capped.** `budget.ceiling.usd_per_run` bounds the whole run; every stage's
-  cost is recorded and shown.
+- **Spend has a ceiling.** `budget.ceiling.usd_per_run` is checked before every model
+  call, so a run stops starting new stages once it is reached; the stage already running
+  finishes, so the total can pass the ceiling by up to one stage. Every stage's cost is
+  recorded and shown.
 - **Your files are never written.** Reproductions run on a snapshot, fixes in a
   throwaway git worktree. A verified fix is a local branch named `whetstone/fix-<id>`;
   pushing it is yours to do.

@@ -8,6 +8,7 @@ worktrees of one.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -111,7 +112,9 @@ def create(target: Path, *, build_image: bool = True) -> list[str]:
         path.write_bytes(text.encode("utf-8"))
 
     _git(target, ["init", "-q"])
-    _git(target, ["add", "-A"])
+    # Forced and listed: a global excludesFile with `*.py` would otherwise drop
+    # the very files the demo is about, and the commit would still succeed.
+    _git(target, ["add", "-f", "--", *_FILES])
     _git(
         target,
         # An identity of its own, and no signing: a sample commit must not
@@ -119,7 +122,8 @@ def create(target: Path, *, build_image: bool = True) -> list[str]:
         [
             "-c", "user.name=Whetstone demo", "-c", "user.email=demo@invalid",
             "-c", "commit.gpgsign=false",
-            "commit", "-q", "-m", "A shop catalogue with three bugs the tests miss",
+            "commit", "-q", "--no-verify",
+            "-m", "A shop catalogue with three bugs the tests miss",
         ],
     )
     lines = [f"Created {target} with three planted bugs, as a git repository."]
@@ -149,6 +153,9 @@ def create(target: Path, *, build_image: bool = True) -> list[str]:
 
 
 def _git(cwd: Path, args: list[str]) -> None:
-    result = run_argv(["git", *args], cwd=cwd, timeout=60)
+    # Without GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the rest: inherited,
+    # they point these commands at some other repository whatever `cwd` says.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    result = run_argv(["git", *args], cwd=cwd, timeout=60, env=env)
     if result.returncode != 0:
         raise WhetstoneError(f"git {args[0]} failed in {cwd}: {(result.stderr or '').strip()}")

@@ -54,3 +54,27 @@ def test_the_command_prints_what_to_do_next(tmp_path):
     result = CliRunner().invoke(app, ["demo", str(tmp_path / "d"), "--no-image"])
     assert result.exit_code == 0, result.output
     assert "whetstone run" in result.output and "whetstone ui" in result.output
+
+
+def test_the_demo_ignores_a_git_environment_pointing_elsewhere(tmp_path, monkeypatch):
+    """GIT_DIR set by a hook or a shell made `cwd` irrelevant: the demo's
+    commit landed in that other repository."""
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+
+    create(tmp_path / "demo", build_image=False)
+
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    assert (tmp_path / "demo" / ".git").is_dir()
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=tmp_path / "demo", capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert "catalog.py" in tracked
+    other_log = subprocess.run(
+        ["git", "log", "--oneline"], cwd=other, capture_output=True, text=True
+    )
+    assert other_log.stdout == ""
