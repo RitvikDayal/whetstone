@@ -20,6 +20,12 @@ and everything below 1.0 may break without a major bump.
 
 ### Changed
 
+- **The fix stage's prompt asks for a regression test built from the
+  reproduction's input**, traced against the unfixed code before returning.
+  The prompt asks; the existing check that the test fails without the fix is
+  what enforces it. Every refused fix on record was a test that also passed on
+  the buggy code. On one finding the old prompt verified 17 of 22 attempts and
+  the new one 13 of 13: suggestive, not conclusive (one-sided Fisher p = 0.08).
 - **A candidate already in the queue stops after the hunt.** Re-reproducing and
   re-falsifying known findings was measured at 72% of one run's spend (#59a).
   Queued findings graded C or not graded, and ones sent back with
