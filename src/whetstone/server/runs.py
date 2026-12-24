@@ -185,11 +185,14 @@ def start_fix(
             while not done.wait(_HEARTBEAT_SECONDS):
                 log.write({"kind": "progress", "elapsed": round(time.monotonic() - began)})
 
-        threading.Thread(target=_beat, name="whetstone-fix-beat", daemon=True).start()
+        beat = threading.Thread(target=_beat, name="whetstone-fix-beat", daemon=True)
+        beat.start()
         try:
             outcome = fix_finding(conn, config, project_root, state_root, matches[0])
         finally:
             done.set()
+            # Joined, so no `progress` can land after the terminal event.
+            beat.join()
         log.write({"kind": "fix_finished", "outcome": asdict(outcome)})
 
     return _spawn(state_root, work, name="fix")

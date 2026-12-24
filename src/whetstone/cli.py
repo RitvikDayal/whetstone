@@ -18,7 +18,7 @@ from .doctor import run_doctor
 from .errors import ReportError, WhetstoneError
 from .grade import Grade
 from .initialize.wizard import run_wizard
-from .lenses.base import split_notes
+from .lenses.base import NOTE_MARKER, split_notes
 from .paths import state_root
 from .queue.dispositions import Disposition
 from .queue.dispositions import apply as apply_disposition
@@ -318,10 +318,12 @@ def run(
             # wrong one. Found by running the built wheel.
             console.print(f"  - {_printable(skip)}", markup=False)
     if notes:
-        console.print(
-            f"[dim]{len(notes)} note(s) from the model are in `whetstone ui` "
-            "and the HTML report.[/dim]"
-        )
+        console.print("\n[dim]Notes:[/dim]")
+        for note in notes:
+            # One line each; the full text is in `whetstone ui` and the report.
+            text = _printable(note.split(NOTE_MARKER, 1)[-1])
+            short = text[:150] + ("..." if len(text) > 150 else "")
+            console.print(f"  - {short}", markup=False, style="dim")
 
     if result.lens_count == 0:
         raise typer.Exit(code=1)
@@ -544,9 +546,10 @@ _SPINNER = "line"
 def _home(path: object) -> str:
     """*path* with the home directory shown as `~`: shorter, and a screenshot
     of the output does not carry the user's account name."""
-    text = str(path)
-    home = str(Path.home())
-    return "~" + text[len(home) :] if text.startswith(home) else text
+    try:
+        return str(Path("~") / Path(str(path)).relative_to(Path.home()))
+    except ValueError:
+        return str(path)
 
 
 def _print_proof(evidence: dict) -> None:

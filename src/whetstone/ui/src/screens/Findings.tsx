@@ -57,7 +57,7 @@ function Banner({ run }: { run: RunView | null }) {
       {notes.length > 0 && (
         <details className="banner banner-quiet">
           <summary>
-            Notes from the model{' '}
+            Notes{' '}
             <span className="muted">({notes.length})</span>
           </summary>
           <ul>
@@ -280,7 +280,6 @@ function Fixes({
   const [fixes, setFixes] = useState<FixRecord[] | null>(null)
   const [elapsed, setElapsed] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const abort = useRef<AbortController | null>(null)
 
   useEffect(() => {
     let live = true
@@ -291,16 +290,23 @@ function Fixes({
       .catch(() => live && setFixes([]))
     return () => {
       live = false
-      abort.current?.abort()
-      setElapsed(null)
     }
   }, [finding.id, token])
+
+  // A fix keeps running on the server when this pane switches to another
+  // finding, so the stream is not aborted: it is followed to the end, and only
+  // the state updates stop. The queue still refreshes when the fix lands.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   async function start() {
     setError(null)
     setElapsed(0)
-    const controller = new AbortController()
-    abort.current = controller
     try {
       const { ticket } = await apiPost<{ ticket: string }>(
         `api/findings/${finding.id}/fix`,
@@ -308,26 +314,28 @@ function Fixes({
         {},
       )
       const began = Date.now()
-      const ticker = window.setInterval(() => setElapsed(Math.round((Date.now() - began) / 1000)), 1000)
+      const ticker = window.setInterval(() => {
+        if (mounted.current) setElapsed(Math.round((Date.now() - began) / 1000))
+      }, 1000)
       try {
         await streamEvents(
           `api/runs/${ticket}/events`,
           token,
           (raw) => {
             const event = raw as FixEvent
-            if (event.kind === 'error') setError(event.error)
+            if (event.kind === 'error' && mounted.current) setError(event.error)
           },
-          controller.signal,
         )
       } finally {
         window.clearInterval(ticker)
       }
-      setFixes(await apiGet<FixRecord[]>(`api/findings/${finding.id}/fixes`, token))
       onChanged()
+      const rows = await apiGet<FixRecord[]>(`api/findings/${finding.id}/fixes`, token)
+      if (mounted.current) setFixes(rows)
     } catch (exc: unknown) {
-      if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : String(exc))
+      if (mounted.current) setError(exc instanceof ApiError ? exc.message : String(exc))
     } finally {
-      setElapsed(null)
+      if (mounted.current) setElapsed(null)
     }
   }
 
@@ -532,7 +540,9 @@ export default function Findings({
     ? findings.filter((f) => `${f.title} ${f.subject} ${f.lens} ${f.severity}`.toLowerCase().includes(q))
     : findings
   const listed = shown.find((f) => f.id === selected)
-  const held = !listed && selected ? (seen.current.get(selected) ?? null) : null
+  // Held only when it LEFT the queue. A finding the filter hides is still open.
+  const departed = selected !== null && !findings.some((f) => f.id === selected)
+  const held = departed ? (seen.current.get(selected) ?? null) : null
   const current = listed ?? held ?? shown[0] ?? null
 
   // Pin the default selection, so a refresh that reorders or shrinks the list
@@ -554,8 +564,11 @@ export default function Findings({
       const step = event.key === 'j' || event.key === 'ArrowDown' ? 1 : event.key === 'k' || event.key === 'ArrowUp' ? -1 : 0
       if (!step || shown.length === 0) return
       event.preventDefault()
-      const index = Math.max(0, shown.findIndex((f) => f.id === current?.id))
-      const next = shown[Math.min(shown.length - 1, Math.max(0, index + step))]
+      const index = shown.findIndex((f) => f.id === current?.id)
+      const next =
+        index < 0
+          ? shown[step > 0 ? 0 : shown.length - 1]
+          : shown[Math.min(shown.length - 1, Math.max(0, index + step))]
       setSelected(next.id)
       list.current?.querySelector<HTMLElement>(`[data-id="${next.id}"]`)?.scrollIntoView({ block: 'nearest' })
     }

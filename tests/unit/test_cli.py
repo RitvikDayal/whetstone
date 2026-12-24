@@ -1698,3 +1698,15 @@ def test_progress_spinners_are_ascii_so_a_cp1252_console_can_print_them():
     assert all(frame.isascii() for frame in frames), frames
     source = Path(cli.__file__).read_text(encoding="utf-8")
     assert not re.search(r"console\.status\((?![^)]*_SPINNER)", source)
+
+
+def test_a_path_under_home_prints_with_a_tilde_and_a_lookalike_does_not(monkeypatch, tmp_path):
+    """A string-prefix check turned `/home/bobby/x` into `~by/x` for `/home/bob`."""
+    import whetstone.cli as cli
+
+    home = tmp_path / "bob"
+    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: home))
+
+    assert cli._home(home / "x.patch") == str(cli.Path("~") / "x.patch")
+    lookalike = tmp_path / "bobby" / "x.patch"
+    assert cli._home(lookalike) == str(lookalike)
