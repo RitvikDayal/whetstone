@@ -20,6 +20,10 @@ and everything below 1.0 may break without a major bump.
 
 ### Changed
 
+- **rendered-ui starts one browser per capture run, not one per render.**
+  Every render still gets its own browser context, so the second pass is
+  still a fresh layout. A browser that dies is relaunched for the next
+  render. 6 checks at 3 viewports went from 46 s to 22 s (#42).
 - **The fix stage's prompt asks for a regression test built from the
   reproduction's input**, traced against the unfixed code before returning.
   The prompt asks; the existing check that the test fails without the fix is

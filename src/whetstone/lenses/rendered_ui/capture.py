@@ -33,7 +33,7 @@ import contextlib
 from pathlib import Path
 from typing import NamedTuple
 
-from .browser import Box, BrowserError, Origin, rendered
+from .browser import Box, BrowserError, BrowserSession, Origin, rendered
 from .drive import Check
 
 # Square CSS pixels below which an intersection is not a finding. Two abutting
@@ -100,6 +100,7 @@ def measure_one(
     check: Check,
     viewport: tuple[int, int],
     shot_path: Path | None,
+    session: BrowserSession | None = None,
 ) -> Measurement:
     """Render the route once and measure both selectors.
 
@@ -120,7 +121,7 @@ def measure_one(
     it looks checkable and is not.
     """
     url = f"{origin}{check.route}"
-    with rendered(url, viewport=viewport) as page:
+    with rendered(url, viewport=viewport, session=session) as page:
         box_a = page.box(check.selector_a)
         box_b = page.box(check.selector_b)
         if shot_path is not None:
@@ -179,6 +180,21 @@ def capture(
     tolerance: float = DEFAULT_STABILITY_TOLERANCE,
 ) -> CaptureResult:
     """Measure every check at every viewport, twice, and keep what repeats."""
+    with BrowserSession() as session:
+        return _capture(
+            origin, checks, viewports, shots_dir, session, min_overlap_px, tolerance
+        )
+
+
+def _capture(
+    origin: Origin,
+    checks: tuple[Check, ...],
+    viewports: tuple[tuple[int, int], ...],
+    shots_dir: Path,
+    session: BrowserSession,
+    min_overlap_px: float,
+    tolerance: float,
+) -> CaptureResult:
     overlaps: list[Overlap] = []
     skips: list[str] = []
 
@@ -212,11 +228,11 @@ def capture(
                 )
                 continue
             try:
-                first = measure_one(origin, check, viewport, shot)
+                first = measure_one(origin, check, viewport, shot, session)
                 # A SEPARATE CONTEXT, not a second read of the same page. The
                 # whole question is whether rendering it again produces the same
                 # layout, and re-reading one page answers a different one.
-                second = measure_one(origin, check, viewport, None)
+                second = measure_one(origin, check, viewport, None, session)
             except BrowserError as exc:
                 _discard_shot(shot)
                 skips.append(

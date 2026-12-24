@@ -26,6 +26,7 @@ from whetstone.errors import WhetstoneError
 from whetstone.lenses.rendered_ui.browser import (
     Box,
     BrowserError,
+    BrowserSession,
     Origin,
     Page,
     availability,
@@ -687,3 +688,55 @@ def test_the_page_surface_is_deliberately_narrow():
     methods = {n for n in dir(Page) if not n.startswith("_")}
     fields = {f.name for f in dataclasses.fields(Page) if not f.name.startswith("_")}
     assert methods | fields == {"goto", "box", "screenshot", "origin"}, methods | fields
+
+
+# --- one browser per capture run, one context per render (#42) -------------------
+
+
+@needs_browser
+def test_a_whole_capture_run_launches_one_browser(tmp_path, monkeypatch):
+    """2 checks x 2 viewports x 2 passes was 8 launches. It is one now."""
+    from whetstone.lenses.rendered_ui import browser as browser_module
+    from whetstone.lenses.rendered_ui.capture import capture
+    from whetstone.lenses.rendered_ui.drive import Check
+
+    real = browser_module._launch
+    launches = []
+
+    def counting(play, stack):
+        launches.append(1)
+        return real(play, stack)
+
+    monkeypatch.setattr(browser_module, "_launch", counting)
+    (tmp_path / "index.html").write_text(_OVERLAP, encoding="utf-8")
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    checks = (Check("/index.html", "#a", "#b", "x"), Check("/index.html", "#b", "#a", "y"))
+    with Server(tmp_path) as base:
+        result = capture(Origin.parse(base), checks, ((1280, 800), (390, 844)), shots)
+
+    assert len(result.overlaps) == 4, result.skips
+    assert len(launches) == 1
+
+
+@needs_browser
+def test_renders_on_one_session_share_no_page_state(tmp_path):
+    """The second pass must be a fresh render. Separate contexts give that
+    without separate processes: storage set in one is absent in the next."""
+    (tmp_path / "index.html").write_text(_CLEAN, encoding="utf-8")
+    with Server(tmp_path) as base, BrowserSession() as session:
+        with rendered(f"{base}/index.html", session=session) as page:
+            page._page.evaluate("localStorage.setItem('seen', '1')")
+        with rendered(f"{base}/index.html", session=session) as page:
+            assert page._page.evaluate("localStorage.getItem('seen')") is None
+        assert session.launches == 1
+
+
+@needs_browser
+def test_a_browser_that_died_is_relaunched_for_the_next_render(tmp_path):
+    (tmp_path / "index.html").write_text(_CLEAN, encoding="utf-8")
+    with Server(tmp_path) as base, BrowserSession() as session:
+        session.browser().close()
+        with rendered(f"{base}/index.html", session=session) as page:
+            assert page.box("#a") is not None
+        assert session.launches == 2
