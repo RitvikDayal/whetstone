@@ -18,6 +18,8 @@ below carries the measured cache shape.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -168,6 +170,12 @@ def ctx(tmp_path):
     (tmp_path / "other.py").write_text("\n".join(lines), encoding="utf-8")
     state = tmp_path / ".whetstone"
     state.mkdir()
+    # A repository, because reproductions run on a snapshot of it (#71).
+    (tmp_path / ".gitignore").write_text(".whetstone/\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "."],
+                 ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init",
+                  "--no-gpg-sign"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     return RunContext(
         project_root=tmp_path,
         state_root=state,
@@ -853,3 +861,44 @@ def test_two_lenses_in_one_run_share_one_ceiling(ctx, monkeypatch):
     assert second.stages() == [], "the run was already spent"
     assert ctx.run_budget.spent_usd == spent_by_first
     assert any("budget" in skip.lower() for skip in ctx.skips), ctx.skips
+
+
+# --- reproductions never run on the checkout (#71) -----------------------------
+
+
+def test_a_runs_reproductions_happen_on_a_snapshot_not_the_checkout(ctx, monkeypatch):
+    edited = (ctx.project_root / "app.py").read_text("utf-8") + "# uncommitted\n"
+    (ctx.project_root / "app.py").write_text(edited, encoding="utf-8")
+    seen = []
+
+    def _fake(candidate, rctx, provider, test_command, sandbox_image=None):
+        seen.append((rctx.project_root, (rctx.project_root / "app.py").read_text("utf-8")))
+        (rctx.project_root / "app.py").write_text("clobbered\n", encoding="utf-8")
+        return ({"reproduced": True, "verdict": "reproduced", "executed": True,
+                 "has_runnable_artifact": True, "mutation": None,
+                 "payload": _repro_payload(), "provenance": {}}, [])
+
+    monkeypatch.setattr(pack_module, "reproduce", _fake)
+    found = _run(_pack(_provider()), ctx)
+
+    assert found and seen
+    root, text = seen[0]
+    assert root.resolve() != ctx.project_root.resolve()
+    assert text == edited, "the snapshot lost an uncommitted edit"
+    assert (ctx.project_root / "app.py").read_text("utf-8") == edited
+    assert not root.exists(), "the snapshot was not removed"
+
+
+def test_outside_a_repository_no_reproduction_runs_and_the_grade_shows_it(
+    ctx, monkeypatch, tmp_path
+):
+    import shutil
+
+    shutil.rmtree(ctx.project_root / ".git", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+    called = []
+    monkeypatch.setattr(pack_module, "reproduce", lambda *a, **k: called.append(a))
+    found = _run(_pack(_provider()), ctx)
+
+    assert called == [], "a reproduction ran writable on the checkout"
+    assert found and json.loads(found[0].evidence.to_json())["data"]["grade"] == Grade.C
+    assert any("not inside a git repository" in s for s in ctx.skips), ctx.skips

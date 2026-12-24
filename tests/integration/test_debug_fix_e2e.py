@@ -269,6 +269,43 @@ def _report(conn, checkout, state, what, where="orders.py"):
     return row
 
 
+def test_debug_reproduces_on_a_snapshot_and_never_writes_the_checkout(checkout, state):
+    """#71: the reproduction runs writable, so it must not run on the checkout.
+    It must still see uncommitted code, or a bug only there would not show."""
+    from unittest import mock
+
+    from whetstone import fixing
+
+    (checkout / "orders.py").write_text(_BUGGY + "# uncommitted\n", encoding="utf-8")
+    (checkout / "draft.py").write_text("DRAFT = 1\n", encoding="utf-8")
+    status = _git(checkout, "status", "--porcelain")
+    seen = {}
+
+    def reproduce(candidate, ctx, *args):
+        seen["root"] = ctx.project_root
+        seen["orders"] = (ctx.project_root / "orders.py").read_text(encoding="utf-8")
+        seen["draft"] = (ctx.project_root / "draft.py").is_file()
+        # What a careless reproduction does.
+        (ctx.project_root / "orders.py").write_text("clobbered\n", encoding="utf-8")
+        (ctx.project_root / "stray.py").write_text("", encoding="utf-8")
+        return ({"reproduced": False, "verdict": "not executed", "executed": False,
+                 "has_runnable_artifact": False, "payload": None, "provenance": {}}, [])
+
+    with contextlib.closing(connect(state)) as conn, \
+         mock.patch.object(fixing, "reproduce", side_effect=reproduce), \
+         mock.patch.object(fixing, "availability", return_value=None):
+        report_bug(conn, _cfg("img"), checkout, state, what="crashes on []",
+                   where="orders.py", provider=_Model())
+
+    assert seen["root"].resolve() != checkout.resolve()
+    assert seen["orders"].endswith("# uncommitted\n"), "the snapshot lost uncommitted edits"
+    assert seen["draft"], "the snapshot lost untracked files"
+    assert (checkout / "orders.py").read_text(encoding="utf-8") == _BUGGY + "# uncommitted\n"
+    assert not (checkout / "stray.py").exists()
+    assert _git(checkout, "status", "--porcelain") == status
+    assert not seen["root"].exists(), "the snapshot was not removed"
+
+
 def test_two_different_bugs_in_one_file_are_two_findings(checkout, state):
     with contextlib.closing(connect(state)) as conn:
         first = _report(conn, checkout, state, "crashes on []")

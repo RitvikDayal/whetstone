@@ -35,12 +35,15 @@ The estimator is fit to this after Task 10. The predecessor's estimates were
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from ...budget import Budget, BudgetedProvider, write_cost_record
-from ...errors import LensError, WhetstoneError
+from ...errors import GitError, LensError, WhetstoneError
 from ...severity import Severity
+from ...worktree import snapshot
 from ..base import (
     Candidate,
     Evidence,
@@ -214,23 +217,48 @@ class CodeDefectsPack:
             )
 
         found: list[Candidate] = []
-        for index, candidate in enumerate(carried):
-            stop = budget.reason()
-            if stop is not None:
-                ctx.skip(self._not_reached(carried[index:], budget, stop))
-                break
-            recorded = self._one(ctx, candidate, budgeted)
-            if recorded is not None:
-                found.append(recorded)
+        with contextlib.ExitStack() as stack:
+            work = self._snapshot(ctx, carried, stack)
+            # Reproductions run writable, so on a snapshot, never the checkout (#71).
+            staged = ctx if work is None else dataclasses.replace(ctx, project_root=work)
+            for index, candidate in enumerate(carried):
+                stop = budget.reason()
+                if stop is not None:
+                    ctx.skip(self._not_reached(carried[index:], budget, stop))
+                    break
+                recorded = self._one(staged, candidate, budgeted, executable=work is not None)
+                if recorded is not None:
+                    found.append(recorded)
         return found
 
+    def _snapshot(
+        self, ctx: RunContext, carried: list[dict[str, Any]], stack: contextlib.ExitStack
+    ):
+        """The project inside a throwaway snapshot, or None if there is none."""
+        if self.test_command is None or not carried:
+            return None
+        try:
+            return stack.enter_context(snapshot(ctx.project_root, run_id=f"{ctx.run_id}-repro"))
+        except GitError as exc:
+            ctx.skip(
+                f"code-defects: {exc} Reproductions run writable, so none was "
+                "executed on the checkout itself, and no finding from this run "
+                "can be graded above C."
+            )
+            return None
+
     def _one(
-        self, ctx: RunContext, candidate: dict[str, Any], budgeted: BudgetedProvider
+        self,
+        ctx: RunContext,
+        candidate: dict[str, Any],
+        budgeted: BudgetedProvider,
+        *,
+        executable: bool = True,
     ) -> Candidate | None:
         subject = str(candidate.get("subject"))
         budgeted.subject = subject
 
-        reproduction, skips = self._reproduce(ctx, candidate, budgeted)
+        reproduction, skips = self._reproduce(ctx, candidate, budgeted, executable)
         for reason in skips:
             ctx.skip(f"code-defects [{subject}]: {reason}")
 
@@ -266,9 +294,13 @@ class CodeDefectsPack:
         return self._candidate(ctx, candidate, reproduction, verdict, grade, why)
 
     def _reproduce(
-        self, ctx: RunContext, candidate: dict[str, Any], budgeted: BudgetedProvider
+        self,
+        ctx: RunContext,
+        candidate: dict[str, Any],
+        budgeted: BudgetedProvider,
+        executable: bool = True,
     ) -> tuple[dict[str, Any], list[str]]:
-        if self.test_command is None:
+        if self.test_command is None or not executable:
             # Not a wasted model call. Without a test command the artifact could
             # never be executed, so asking for one buys nothing and costs money.
             # The reason was recorded once, in `_pipeline`.

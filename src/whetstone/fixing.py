@@ -49,7 +49,7 @@ from .scope.resolver import is_write_forbidden
 from .severity import Severity
 from .store.findings import Finding, list_findings, upsert
 from .verify import replay, verify
-from .worktree import _git, worktree
+from .worktree import _git, snapshot, worktree
 
 LENS = "code-defects"
 # Distinct from the hunt's "defect" so a person's report and a hunted finding at
@@ -161,22 +161,28 @@ def report_bug(
             "permanent. Nothing was spent."
         )
     options, test_command, image = _runtime(cfg)
+    _toplevel(project_root)
     run_id = f"debug-{uuid.uuid4().hex[:12]}"
-    ctx = _context(project_root, root, options, run_id)
     budget = Budget(ceiling_usd=cfg.budget.ceiling.usd_per_run)
     candidate = {
         "subject": where.strip(),
         "observation": what.strip(),
         "failure_scenario": (scenario or what).strip(),
     }
+    ctx = _context(project_root, root, options, run_id)
     try:
-        reproduction, skips = reproduce(
-            candidate,
-            ctx,
-            BudgetedProvider(_provider(cfg, provider), budget, subject=where),
-            test_command,
-            image,
-        )
+        # The reproduction runs, writable, on a snapshot of the checkout as it
+        # is now, so a bug in uncommitted code still shows and the checkout
+        # itself is never written to (#71).
+        with snapshot(project_root, run_id=run_id) as work:
+            ctx = _context(work, root, options, run_id)
+            reproduction, skips = reproduce(
+                candidate,
+                ctx,
+                BudgetedProvider(_provider(cfg, provider), budget, subject=where),
+                test_command,
+                image,
+            )
     finally:
         write_cost_record(
             state_root=root, run_id=run_id, lens=LENS, tier="deep",
@@ -266,7 +272,7 @@ def _toplevel(project_root: Path) -> Path:
     top = _git(project_root, ["rev-parse", "--show-toplevel"], check=False)
     if not top:
         raise FixError(f"{project_root} is not inside a git repository, so there "
-                       "is nowhere isolated to write a fix. Nothing was spent.")
+                       "is nowhere isolated to run in. Nothing was spent.")
     return Path(top)
 
 
