@@ -38,9 +38,10 @@ and everything below 1.0 may break without a major bump.
 
 - **Reproductions no longer run on your checkout.** In both `run` and
   `debug`, the model-written test ran writable against the live files, and
-  anything it changed stayed changed. It now runs on a throwaway snapshot that
-  includes uncommitted and untracked files, built through a copy of the index
-  so your index, stash and refs are untouched. Outside a git repository
+  anything it changed stayed changed. It now runs on a throwaway copy of the
+  files git lists, read from disk, so uncommitted and untracked files and
+  submodule working trees are included and nothing in your repository, git
+  metadata included, is written. The copy has no `.git`. Outside a git repository
   `debug` refuses, and `run` executes no reproduction, so its findings grade
   at most C (#71).
 - **`budget.ceiling.usd_per_run` bounds the run, not each lens.** Both

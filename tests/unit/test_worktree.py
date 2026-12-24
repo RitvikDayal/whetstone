@@ -290,3 +290,27 @@ def test_a_snapshot_never_touches_the_index_the_files_or_the_refs(repo):
     assert after == before
     assert (repo / "app.py").read_text(encoding="utf-8").endswith("return 1\n")
     assert (repo / "untracked.py").is_file()
+
+
+def test_a_snapshot_carries_edits_git_was_told_to_ignore(repo):
+    """assume-unchanged hides an edit from `git add`; a copy from disk does not."""
+    _git(repo, "update-index", "--assume-unchanged", "app.py")
+    (repo / "app.py").write_text("EDITED = 1\n", encoding="utf-8")
+    with snapshot(repo, run_id="snap3") as tree:
+        assert (tree / "app.py").read_text(encoding="utf-8") == "EDITED = 1\n"
+
+
+def test_a_snapshot_carries_a_submodules_working_tree(repo, tmp_path):
+    sub = tmp_path / "lib"
+    sub.mkdir()
+    _git(sub, "init", "-b", "main")
+    (sub / "lib.py").write_text("X = 1\n", encoding="utf-8")
+    _git(sub, "add", ".")
+    _git(sub, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "lib", "--no-gpg-sign")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(sub), "lib")
+    _git(repo, "commit", "-qm", "add lib", "--no-gpg-sign")
+    (repo / "lib" / "lib.py").write_text("X = 2\n", encoding="utf-8")
+
+    with snapshot(repo, run_id="snap4") as tree:
+        assert (tree / "lib" / "lib.py").read_text(encoding="utf-8") == "X = 2\n"
+        assert not (tree / "lib" / ".git").exists()

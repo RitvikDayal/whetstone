@@ -69,9 +69,7 @@ def _hooks_override() -> list[str]:
     return ["-c", f"core.hooksPath={_empty_hooks_dir()}"]
 
 
-def _git(
-    root: Path, args: list[str], *, check: bool = True, env: dict[str, str] | None = None
-) -> str | None:
+def _git(root: Path, args: list[str], *, check: bool = True) -> str | None:
     """Run git in *root*, hardened, and return stdout.
 
     `run_argv`-style: a list, never a flattened string. Flattening means the
@@ -84,7 +82,7 @@ def _git(
             ["git", "--no-optional-locks", *_HARDENING, *_hooks_override(),
              *args],
             cwd=root,
-            env={**_git_env(), **(env or {})},
+            env=_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -178,14 +176,13 @@ def worktree(repo: Path, base_ref: str, *, run_id: str) -> Iterator[Path]:
 
 @contextmanager
 def snapshot(project_root: Path, *, run_id: str) -> Iterator[Path]:
-    """*project_root* inside a worktree of the checkout AS IT IS NOW (#71).
+    """*project_root* inside a throwaway copy of its repository AS IT IS NOW (#71).
 
-    Removed when the block exits.
-
-    HEAD plus uncommitted edits and untracked, non-ignored files: a reported
-    bug may live in any of them. Built through a copy of the index, so the
-    user's index, stash, refs and files are untouched; only unreferenced
-    objects are added to the object store, which `git gc` collects.
+    Every tracked and untracked, non-ignored file, read from disk: uncommitted
+    edits, assume-unchanged files and submodule working trees come as they
+    are. A plain copy rather than a worktree, so no object, ref or branch is
+    created and no checkout filter runs. It has no `.git`, so a test that
+    calls git sees no repository there. Removed when the block exits.
     """
     top = _git(project_root, ["rev-parse", "--show-toplevel"], check=False)
     if not top:
@@ -195,28 +192,37 @@ def snapshot(project_root: Path, *, run_id: str) -> Iterator[Path]:
         )
     repo = Path(top).resolve()
     relative = project_root.resolve().relative_to(repo)
-    _require_a_usable_repo(repo, "HEAD")
-    scratch = Path(tempfile.mkdtemp(prefix=f"whetstone-index-{run_id}-"))
-    index = scratch / "index"
+    parent = Path(tempfile.mkdtemp(prefix=f"whetstone-{run_id}-"))
     try:
-        real = Path(_git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))
-        if real.is_file():
-            # A copy keeps the stat cache, so `add -A` rehashes only what changed.
-            shutil.copyfile(real, index)
-        env = {"GIT_INDEX_FILE": str(index)}
-        _git(repo, ["add", "-A", "--", "."], env=env)
-        tree = _git(repo, ["write-tree"], env=env)
-        commit = _git(repo, [
-            "-c", "user.name=whetstone", "-c", "user.email=whetstone@localhost",
-            "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", "whetstone snapshot", tree,
-        ])
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-    with worktree(repo, commit, run_id=run_id) as tree:
-        work = tree / relative
-        if not work.resolve().is_relative_to(tree.resolve()):
-            raise GitError(f"{relative} resolves outside the repository's snapshot.")
+        copy = parent / "snapshot"
+        _copy_listed(repo, copy)
+        work = copy / relative
+        if not work.resolve().is_relative_to(copy.resolve()):
+            raise GitError(f"{relative} resolves outside the snapshot of {repo}.")
+        work.mkdir(parents=True, exist_ok=True)
         yield work
+    finally:
+        try:
+            shutil.rmtree(parent)
+        except OSError as exc:
+            warnings.warn(
+                f"the snapshot at {parent} could not be removed ({exc}). It is "
+                "Whetstone's own temporary copy; delete it by hand.",
+                stacklevel=3,
+            )
+
+
+def _copy_listed(repo: Path, dest: Path) -> None:
+    """Copy what git lists in *repo* into *dest*, recursing into submodules."""
+    listed = _git(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    for name in sorted(set(filter(None, (listed or "").split("\0")))):
+        src, target = repo / name, dest / name
+        if src.is_symlink() or src.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target, follow_symlinks=False)
+        elif (src / ".git").exists():
+            _copy_listed(src, target)
+        # Anything else is listed but absent: deleted, or outside a sparse checkout.
 
 
 def _remove(repo: Path, tree: Path, parent: Path, branch: str) -> None:

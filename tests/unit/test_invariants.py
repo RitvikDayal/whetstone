@@ -168,12 +168,10 @@ _ALLOWED_WRITE_CALLS = {
         "a fix's patch and outcome record under state_root/fixes, named from "
         "the store-generated finding id. Never inside the checkout: the fix "
         "itself is written only in a worktree, by the implement stage"),
-    ("worktree.py", "shutil.copyfile"): (1,
-        "copies git's own index file into a fresh mkdtemp directory, as the "
-        "throwaway index `snapshot` builds from. The source path comes from "
-        "`git rev-parse --git-path index` and the target from mkdtemp, so no "
-        "user or model input reaches either, and nothing is written in the "
-        "checkout (#71)"),
+    ("worktree.py", "shutil.copy2"): (1,
+        "copies the files git lists into `snapshot`'s fresh mkdtemp directory. "
+        "Every target is under that directory, built from names git printed, "
+        "and nothing is written in the checkout (#71)"),
     ("runlock.py", "open"): (1,
         "the run lock. It is opened to be LOCKED, not to be written -- nothing "
         "is ever written to it and a test pins it at zero bytes. Deliberately "
