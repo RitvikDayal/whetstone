@@ -122,8 +122,21 @@ _DispositionArgument = typer.Argument(..., help="What to do with it.")
 # the usage-error code -- making the `invoked_subcommand is None` branch below
 # dead code. Running the tool with no arguments is how someone finds out what
 # it does, not a usage error, so this callback handles it and exits 0.
+def _print_version(value: bool) -> None:
+    if value:
+        from importlib.metadata import version
+
+        console.print(f"whetstone {version('whetstone-cli')}")
+        raise typer.Exit(code=0)
+
+
+_VersionOption = typer.Option(
+    False, "--version", callback=_print_version, is_eager=True, help="Print the version and exit."
+)
+
+
 @app.callback(invoke_without_command=True)
-def main(ctx: typer.Context) -> None:
+def main(ctx: typer.Context, version: bool = _VersionOption) -> None:
     if ctx.invoked_subcommand is None:
         console.print(ctx.get_help())
         raise typer.Exit(code=0)

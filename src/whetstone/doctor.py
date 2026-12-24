@@ -51,7 +51,7 @@ from ._subprocess import run_argv, run_shell
 from .config.model import WhetstoneConfig
 from .errors import UnsafeStatePathError
 from .paths import assert_not_cloud_synced
-from .sandbox import availability
+from .sandbox import availability, run_sandboxed
 
 # `dev` is deliberately absent: it starts a long-running server and doctor must
 # not launch one. M2's browser lens verifies it by booting it with a readiness
@@ -69,7 +69,9 @@ class CheckResult:
     skipped: bool = False
 
 
-def run_command(label: str, command: str, cwd: Path, timeout: int) -> CheckResult:
+def run_command(
+    label: str, command: str, cwd: Path, timeout: int, image: str | None = None
+) -> CheckResult:
     """Run *command* through the shell and report what its exit code says.
 
     What a pass here proves, exactly: a process was started from *command* in
@@ -109,21 +111,28 @@ def run_command(label: str, command: str, cwd: Path, timeout: int) -> CheckResul
     the measurement; `close_pipes` in the `finally` keeps the guarantee the
     context manager was there for.
     """
-    result = run_shell(command, cwd, timeout)
+    # With an image, where reproductions and fix verification run it: the
+    # host may not have the test runner at all (a pipx install has no pytest),
+    # and passing or failing there says nothing about the sandbox.
+    if image:
+        result = run_sandboxed(command, cwd, image, timeout)
+    else:
+        result = run_shell(command, cwd, timeout)
+    where = f" in the sandbox image {image!r}" if image else ""
     if result.timed_out:
         return CheckResult(
             name=f"command: {label}",
             ok=False,
-            detail=f"`{command}` timed out after {timeout}s.",
+            detail=f"`{command}` timed out after {timeout}s{where}.",
         )
     if result.returncode == 0:
-        return CheckResult(f"command: {label}", True, f"`{command}` exited 0.")
+        return CheckResult(f"command: {label}", True, f"`{command}` exited 0{where}.")
 
     tail = (result.stderr or result.stdout or "").strip().splitlines()[-5:]
     return CheckResult(
         name=f"command: {label}",
         ok=False,
-        detail=f"`{command}` exited {result.returncode}. " + " ".join(tail),
+        detail=f"`{command}` exited {result.returncode}{where}. " + " ".join(tail),
     )
 
 
@@ -182,7 +191,15 @@ def run_doctor(
                 )
             )
             continue
-        results.append(run_command(label, command, project_root, _TIMEOUTS[label]))
+        results.append(
+            run_command(
+                label,
+                command,
+                project_root,
+                _TIMEOUTS[label],
+                _sandbox_image(cfg) if label == "test" else None,
+            )
+        )
 
     dev = cfg.environment.commands.dev
     results.append(
@@ -241,6 +258,17 @@ def _check_model(cfg: WhetstoneConfig) -> CheckResult:
             "https://docs.anthropic.com/en/docs/claude-code",
         )
     return CheckResult("model", True, f"`claude` found at {found}.")
+
+
+def _sandbox_image(cfg: WhetstoneConfig) -> str | None:
+    """The image the test command really runs in, when one is usable."""
+    if not _enabled(cfg, "code-defects"):
+        return None
+    image = cfg.lenses["code-defects"].options.get("sandbox_image")
+    if not isinstance(image, str) or availability(image) is not None:
+        return None
+    probe = run_argv(["docker", "image", "inspect", image], cwd=Path.cwd(), timeout=60)
+    return image if probe.returncode == 0 else None
 
 
 def _check_sandbox(cfg: WhetstoneConfig, project_root: Path) -> CheckResult:

@@ -3,6 +3,20 @@
 Notable changes, newest first. Versions follow [semantic versioning](https://semver.org),
 and everything below 1.0 may break without a major bump.
 
+## 0.2.1 - 2026-12-24
+
+### Fixed
+
+- **`doctor` checks the test command where it runs.** With a sandbox image
+  configured, the test command runs in that image, as reproductions and fix
+  verification do. Run on the host, it failed on every pipx install, since
+  pipx puts no pytest on the host, including `whetstone demo` followed by
+  `whetstone doctor`.
+
+### Added
+
+- **`whetstone --version`.**
+
 ## 0.2.0 - 2026-12-24
 
 Find, prove and fix from one screen. `whetstone demo` goes from install to a

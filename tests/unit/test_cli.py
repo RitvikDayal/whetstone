@@ -1733,3 +1733,15 @@ def test_a_path_under_home_prints_with_a_tilde_and_a_lookalike_does_not(monkeypa
     assert cli._home(home / "x.patch") == str(cli.Path("~") / "x.patch")
     lookalike = tmp_path / "bobby" / "x.patch"
     assert cli._home(lookalike) == str(lookalike)
+
+
+def test_version_prints_the_installed_version():
+    from importlib.metadata import version
+
+    from typer.testing import CliRunner
+
+    from whetstone.cli import app
+
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output.strip() == f"whetstone {version('whetstone-cli')}"

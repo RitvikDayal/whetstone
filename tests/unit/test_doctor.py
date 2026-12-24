@@ -448,3 +448,30 @@ def test_a_non_claude_provider_does_not_need_the_claude_cli(tmp_path, monkeypatc
     monkeypatch.setattr(registry, "get_provider", missing)
     result = doctor._check_model(cfg)
     assert not result.ok and "other" in result.detail
+
+
+def test_the_test_command_is_checked_where_it_runs_in_the_sandbox(tmp_path, monkeypatch):
+    """`whetstone demo` installed with pipx: the host had no pytest, so doctor
+    failed the test command, which only ever runs in the sandbox image."""
+    import whetstone.doctor as doctor
+    from whetstone._subprocess import ShellResult
+
+    ran: list[tuple[str, str]] = []
+
+    def sandboxed(command, cwd, image, timeout):
+        ran.append((command, image))
+        return ShellResult(returncode=0, stdout="", stderr="", timed_out=False)
+
+    def host(*_a, **_k):
+        raise AssertionError("ran on the host")
+
+    monkeypatch.setattr(doctor, "_sandbox_image", lambda cfg: "img:1")
+    monkeypatch.setattr(doctor, "run_sandboxed", sandboxed)
+    monkeypatch.setattr(doctor, "run_shell", host)
+
+    cfg = _cfg(test="python -m pytest -q")
+    results = run_doctor(cfg, tmp_path, tmp_path)
+
+    assert ran == [("python -m pytest -q", "img:1")]
+    check = _by_name(results, "command: test")
+    assert check.ok and "sandbox image 'img:1'" in check.detail
