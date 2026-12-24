@@ -1059,6 +1059,8 @@ _DEAD_PATTERNS = [
     "/",
     "//secrets.env",
     "src\\secrets.env",
+    "src\\.github",
+    "trailing\\",
 ]
 
 
@@ -1084,7 +1086,18 @@ def test_a_negation_in_never_touch_is_refused(tmp_path, pattern):
 
 @pytest.mark.parametrize(
     "pattern",
-    ["infra", "infra/", "infra/**", "/secrets.env", "**/*.env", "src/[ab].py", "\\#odd"],
+    [
+        "infra",
+        "infra/",
+        "infra/**",
+        "/secrets.env",
+        "**/*.env",
+        "src/[ab].py",
+        "\\#odd",
+        "\\(x\\)",
+        "\\{a\\}",
+        "a\\ b",
+    ],
 )
 def test_ordinary_patterns_still_load(tmp_path, pattern):
     quoted = json.dumps(pattern)
@@ -1099,3 +1112,21 @@ def test_a_negation_still_works_in_exclude(tmp_path):
     path = tmp_path / CONFIG_NAME
     path.write_text(body, encoding="utf-8")
     assert load_config(path).boundaries.exclude[1] == "!vendor/keep.py"
+
+
+def test_a_rejected_pattern_never_prints_an_env_value(tmp_path, monkeypatch):
+    """A refused boundary entry may hold a resolved ${env:...} value. With a
+    `"` elsewhere in the pattern, repr() escapes the value's `'` and leaves no
+    run of eight characters for the loader's redaction to match."""
+    secret = "abc'defg'hij'klm'nop"
+    monkeypatch.setenv("WS_BOUNDARY_SECRET", secret)
+    path = tmp_path / CONFIG_NAME
+    path.write_text(
+        MINIMAL + "boundaries:\n  never_touch: ['./\"${env:WS_BOUNDARY_SECRET}']\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="boundaries.never_touch") as excinfo:
+        load_config(path)
+    message = str(excinfo.value)
+    for start in range(len(secret) - 3):
+        assert secret[start : start + 4] not in message, message

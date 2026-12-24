@@ -80,9 +80,10 @@ class EnvironmentConfig(_Strict):
     app: AppConfig = Field(default_factory=AppConfig)
 
 
-# A backslash that escapes nothing gitignore treats as special. In these
-# patterns `\\` is an escape, not a separator, so `src\\app.py` matches nothing.
-_STRAY_BACKSLASH = re.compile(r"\\(?![#!*?\[\]\\ ])")
+# A backslash used as a path separator. In these patterns `\\` is an escape,
+# so `src\\app.py` matches nothing. Escaping punctuation (`\\(`, `\\#`) is
+# legitimate and allowed; `\\.` is not, because `src\\.github` is a Windows path.
+_STRAY_BACKSLASH = re.compile(r"\\(?=[\w.\-/]|$)")
 
 
 def _pattern_problem(pattern: str, field: str) -> str | None:
@@ -121,15 +122,16 @@ class BoundariesConfig(_Strict):
     @field_validator("include", "exclude", "never_touch")
     @classmethod
     def _patterns_can_match(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        # By position, not by text: a pattern can hold a resolved ${env:...}.
         problems = [
-            f"{pattern!r} {problem}"
-            for pattern in value
+            f"entry {index} {problem}"
+            for index, pattern in enumerate(value)
             if (problem := _pattern_problem(pattern, info.field_name)) is not None
         ]
         if problems:
             raise ValueError(
                 f"boundaries.{info.field_name} has patterns that would silently "
-                "match nothing: " + "; ".join(problems)
+                "match nothing (entries count from 0): " + "; ".join(problems)
             )
         return value
 
@@ -148,8 +150,9 @@ class ModelConfig(_Strict):
 
 
 class CeilingConfig(_Strict):
-    # One ceiling for the whole run: every model-driven lens spends from the
-    # runner's shared Budget (#43).
+    # One ceiling for the whole run, shared by the built-in model-driven lenses
+    # (#43). A third-party pack is bounded by it only if it parents its own
+    # Budget to `RunContext.run_budget`; the runner cannot see its calls.
     usd_per_run: float | None = None
     # ACCEPTED AND NOT ENFORCED. Whetstone keeps no cross-run accounting, so
     # both packs report this as unenforced rather than silently dropping it.

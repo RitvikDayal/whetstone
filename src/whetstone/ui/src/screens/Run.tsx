@@ -22,7 +22,7 @@ function Ceiling({ config }: { config: ConfigView }) {
         <dd>
           {config.usd_per_run === null
             ? 'none set — this run is unbounded in dollars'
-            : `$${config.usd_per_run.toFixed(4)} per lens`}
+            : `$${config.usd_per_run.toFixed(4)} per run`}
         </dd>
         <dt>lenses</dt>
         <dd>{config.lenses.length ? config.lenses.join(', ') : 'none declared'}</dd>
