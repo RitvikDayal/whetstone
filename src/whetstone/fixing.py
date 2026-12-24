@@ -161,8 +161,7 @@ def report_bug(
             "permanent. Nothing was spent."
         )
     options, test_command, image = _runtime(cfg)
-    repo = _toplevel(project_root)
-    relative = project_root.resolve().relative_to(repo.resolve())
+    _toplevel(project_root)
     run_id = f"debug-{uuid.uuid4().hex[:12]}"
     budget = Budget(ceiling_usd=cfg.budget.ceiling.usd_per_run)
     candidate = {
@@ -175,8 +174,8 @@ def report_bug(
         # The reproduction runs, writable, on a snapshot of the checkout as it
         # is now, so a bug in uncommitted code still shows and the checkout
         # itself is never written to (#71).
-        with snapshot(repo, run_id=run_id) as tree:
-            ctx = _context(tree / relative, root, options, run_id)
+        with snapshot(project_root, run_id=run_id) as work:
+            ctx = _context(work, root, options, run_id)
             reproduction, skips = reproduce(
                 candidate,
                 ctx,

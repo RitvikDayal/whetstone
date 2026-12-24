@@ -177,15 +177,24 @@ def worktree(repo: Path, base_ref: str, *, run_id: str) -> Iterator[Path]:
 
 
 @contextmanager
-def snapshot(repo: Path, *, run_id: str) -> Iterator[Path]:
-    """A worktree of the checkout AS IT IS NOW, removed when the block exits (#71).
+def snapshot(project_root: Path, *, run_id: str) -> Iterator[Path]:
+    """*project_root* inside a worktree of the checkout AS IT IS NOW (#71).
+
+    Removed when the block exits.
 
     HEAD plus uncommitted edits and untracked, non-ignored files: a reported
     bug may live in any of them. Built through a copy of the index, so the
     user's index, stash, refs and files are untouched; only unreferenced
     objects are added to the object store, which `git gc` collects.
     """
-    repo = repo.resolve()
+    top = _git(project_root, ["rev-parse", "--show-toplevel"], check=False)
+    if not top:
+        raise GitError(
+            f"{project_root} is not inside a git repository, so there is no "
+            "throwaway copy of it to run in."
+        )
+    repo = Path(top).resolve()
+    relative = project_root.resolve().relative_to(repo)
     _require_a_usable_repo(repo, "HEAD")
     scratch = Path(tempfile.mkdtemp(prefix=f"whetstone-index-{run_id}-"))
     index = scratch / "index"
@@ -203,8 +212,11 @@ def snapshot(repo: Path, *, run_id: str) -> Iterator[Path]:
         ])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    with worktree(repo, commit, run_id=run_id) as tree_path:
-        yield tree_path
+    with worktree(repo, commit, run_id=run_id) as tree:
+        work = tree / relative
+        if not work.resolve().is_relative_to(tree.resolve()):
+            raise GitError(f"{relative} resolves outside the repository's snapshot.")
+        yield work
 
 
 def _remove(repo: Path, tree: Path, parent: Path, branch: str) -> None:
