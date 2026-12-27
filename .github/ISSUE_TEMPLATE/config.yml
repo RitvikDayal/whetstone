@@ -6,3 +6,6 @@ contact_links:
   - name: The falsifier's reproducibility (#33)
     url: https://github.com/RitvikDayal/whetstone/issues/33
     about: Known and unfixed — opposite verdicts on identical code across runs. Read this before reporting a grade you disagree with.
+  - name: Questions and ideas
+    url: https://github.com/RitvikDayal/whetstone/discussions
+    about: How do I, should Whetstone, what did this finding mean. Issues are for defects and planned work.

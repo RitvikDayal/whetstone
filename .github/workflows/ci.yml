@@ -14,6 +14,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.12"]
+        # Newer Pythons on Linux only: the Windows legs already cover the platform.
+        include:
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: ubuntu-latest, python: "3.14" }
     runs-on: ${{ matrix.os }}
     steps:
       # Pinned to commit SHAs: a tag is mutable, and .coderabbit.yaml asks

@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://pypi.org/project/whetstone-cli/"><img src="https://img.shields.io/pypi/v/whetstone-cli" alt="PyPI"></a>
   <a href="https://github.com/RitvikDayal/whetstone/actions/workflows/ci.yml"><img src="https://github.com/RitvikDayal/whetstone/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/RitvikDayal/whetstone"><img src="https://api.scorecard.dev/projects/github.com/RitvikDayal/whetstone/badge" alt="OpenSSF Scorecard"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Apache-2.0"></a>
 </p>
 
