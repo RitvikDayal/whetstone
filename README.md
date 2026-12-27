@@ -129,6 +129,9 @@ uv sync --all-groups --all-extras
 npm --prefix src/whetstone/ui ci && npm --prefix src/whetstone/ui run build
 ```
 
+Every setting in `whetstone.yaml` is described in
+[docs/configuration.md](docs/configuration.md).
+
 ## Commands
 
 
