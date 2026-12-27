@@ -3,6 +3,15 @@
 Notable changes, newest first. Versions follow [semantic versioning](https://semver.org),
 and everything below 1.0 may break without a major bump.
 
+## Unreleased
+
+### Changed
+
+- **Whetstone is now Apache-2.0**, relicensed from AGPL-3.0-or-later, and the CLA
+  is gone. Contributors keep their copyright and sign off each commit under the
+  [Developer Certificate of Origin](https://developercertificate.org) instead; a
+  `dco` check on every pull request enforces it.
+
 ## 0.2.1 - 2026-12-24
 
 ### Fixed

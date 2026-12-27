@@ -46,7 +46,7 @@ and the reasoning is not a compromise: the token reaches the app through the
 URL fragment, fragments are never sent to a server, so the very first request
 for `index.html` cannot carry one. A token-gated shell 401s on the request that
 would have loaded the JavaScript that reads the token -- a deadlock on the
-first request of the happy path. The bundle is public AGPL JavaScript with no
+first request of the happy path. The bundle is public open-source JavaScript with no
 user data in it (`test_server_security.py` asserts that), so gating it protects
 nothing and costs the product its boot. The Host check still applies to it.
 """

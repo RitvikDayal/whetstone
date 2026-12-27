@@ -188,7 +188,7 @@ jobs:
       #   InvalidDistribution: Invalid distribution metadata: '2.5' is not a
       #   valid metadata version
       #
-      # Hatchling emits 2.5 because `license = "AGPL-3.0-or-later"` is a PEP 639
+      # Hatchling emits 2.5 because `license = "Apache-2.0"` is a PEP 639
       # SPDX expression, which is carried as `License-Expression`. So the first
       # real release failed at the action's LOCAL validation step, before any
       # upload was attempted and before Trusted Publishing was exercised at all.

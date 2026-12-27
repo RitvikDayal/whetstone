@@ -4,9 +4,9 @@ Whetstone is a tool for finding real defects with evidence behind them. It holds
 itself to the same standard, so the bar here is a little unusual and worth
 reading before you spend time.
 
-By contributing you agree to the [CLA](CLA.md), which lets the project ship
-under AGPL-3.0 today and offer a commercially licensed edition later without
-contacting every contributor.
+Whetstone is Apache-2.0, and contributions come in under the same licence. There
+is no CLA: you keep the copyright to what you write, and you sign off each
+commit instead (see [below](#signing-off-your-commits)).
 
 ## Getting set up
 
@@ -88,6 +88,15 @@ the mess your own change made.
 - Commit messages: imperative mood, and say **what changed and why**. If you
   found the defect by measuring something, put the measurement in the message.
 
+## Signing off your commits
+
+Every commit carries a `Signed-off-by:` line, which certifies the
+[Developer Certificate of Origin](https://developercertificate.org): that you
+wrote the change, or otherwise have the right to submit it under the project's
+licence. `git commit -s` adds it. A forgotten one is fixed with
+`git rebase --signoff main` and a force-push to your branch. The `dco` check on
+every pull request lists any commit without one.
+
 ## Reporting a bug
 
 Use the issue template. The one thing that helps most is the same thing this
@@ -101,7 +110,6 @@ Do not open a public issue. See [SECURITY.md](SECURITY.md).
 
 ## Lens packs
 
-A lens pack that lives in its own repository and depends on Whetstone's public
-plugin API is **not** a contribution to this repository and is not covered by
-the CLA. That API is not published yet — it is gated on M5 — so anything built
-against the current internals should expect to break.
+A lens pack can live in its own repository under any licence you like. The
+public plugin API it would build on is not published yet (it is gated on M5),
+so anything built against the current internals should expect to break.

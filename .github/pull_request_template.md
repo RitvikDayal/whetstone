@@ -21,4 +21,4 @@
 - [ ] Any guarantee argued in a comment has an assertion behind it in this same PR
 - [ ] Nothing declines to do work without recording a reason that reaches the user
 - [ ] `CHANGELOG.md` updated, if this changes behaviour
-- [ ] I agree to the [CLA](../blob/main/CLA.md)
+- [ ] Every commit is signed off (`git commit -s`), per the [DCO](https://developercertificate.org)

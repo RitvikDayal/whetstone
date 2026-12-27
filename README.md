@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://pypi.org/project/whetstone-cli/"><img src="https://img.shields.io/pypi/v/whetstone-cli" alt="PyPI"></a>
   <a href="https://github.com/RitvikDayal/whetstone/actions/workflows/ci.yml"><img src="https://github.com/RitvikDayal/whetstone/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-blue" alt="AGPL-3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Apache-2.0"></a>
 </p>
 
 <picture>
@@ -384,8 +384,9 @@ every test is forced red against the unfixed code before it is believed green.
 - [Security policy](SECURITY.md) — read this before filing anything that looks
   alarming; several behaviours are documented and deliberate
 - [Changelog](CHANGELOG.md)
-- [CLA](CLA.md) — required for contributions to this repository
 
 ## Licence
 
-AGPL-3.0-or-later. See `LICENSE`. Contributions require the `CLA.md`.
+Apache-2.0. See `LICENSE`. Use it at work, fork it, ship it. Contributions are
+accepted under the same licence, with a `Signed-off-by` line on each commit (see
+[CONTRIBUTING.md](CONTRIBUTING.md#signing-off-your-commits)).
