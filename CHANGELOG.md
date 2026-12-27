@@ -8,6 +8,8 @@ and everything below 1.0 may break without a major bump.
 ### Added
 
 - **Python 3.13 and 3.14** are tested in CI and listed as supported.
+- **`docs/configuration.md`**: every `whetstone.yaml` key, its default, and which
+  ones are accepted but not read yet.
 - **OpenSSF Scorecard** runs weekly and on every push to `main`; its badge is in
   the README. CodeQL scans every pull request.
 
