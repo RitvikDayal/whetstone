@@ -97,6 +97,13 @@ licence. `git commit -s` adds it. A forgotten one is fixed with
 `git rebase --signoff main` and a force-push to your branch. The `dco` check on
 every pull request lists any commit without one.
 
+## Where to start
+
+Issues labelled [`good first issue`](https://github.com/RitvikDayal/whetstone/labels/good%20first%20issue)
+are small and fully specified; [`help wanted`](https://github.com/RitvikDayal/whetstone/labels/help%20wanted)
+ones need something the maintainer lacks, such as a macOS machine. Questions and
+half-formed ideas go to [Discussions](https://github.com/RitvikDayal/whetstone/discussions).
+
 ## Reporting a bug
 
 Use the issue template. The one thing that helps most is the same thing this
