@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions follow [semantic versioning](https://semver.org),
 and everything below 1.0 may break without a major bump.
 
-## Unreleased
+## 0.2.2 - 2026-12-27
 
 ### Added
 
