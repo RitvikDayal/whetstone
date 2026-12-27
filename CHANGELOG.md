@@ -7,6 +7,10 @@ and everything below 1.0 may break without a major bump.
 
 ### Added
 
+- **Warnings for unmatched boundary patterns.** `include` and `never_touch`
+  entries that match no tracked file in the current project are reported during
+  file resolution, so a typo cannot silently narrow a scan or leave a write
+  barrier protecting nothing.
 - **Python 3.13 and 3.14** are tested in CI and listed as supported.
 - **OpenSSF Scorecard** runs weekly and on every push to `main`; its badge is in
   the README. CodeQL scans every pull request.

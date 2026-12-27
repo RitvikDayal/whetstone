@@ -1,6 +1,7 @@
 import errno
 import os
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,36 @@ def repo(tmp_path: Path) -> Path:
 def test_include_filters_to_declared_paths(repo):
     files = resolve_files(repo, BoundariesConfig(include=["src/**"]))
     assert files == (Path("src/app.py"), Path("src/generated/schema.py"))
+
+
+def test_unmatched_include_and_never_touch_patterns_warn(repo):
+    boundaries = BoundariesConfig(
+        include=["missing/**"], never_touch=["private/**"]
+    )
+    with pytest.warns(UserWarning) as caught:
+        assert resolve_files(repo, boundaries) == ()
+
+    messages = [str(item.message) for item in caught]
+    assert any(
+        "boundaries.include" in message and "missing/**" in message
+        for message in messages
+    )
+    assert any(
+        "boundaries.never_touch" in message and "private/**" in message
+        for message in messages
+    )
+
+
+def test_matching_boundary_patterns_do_not_warn(repo):
+    boundaries = BoundariesConfig(
+        include=["src/**"], never_touch=["infra/**"]
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("ignore", DeprecationWarning)
+        assert resolve_files(repo, boundaries) == (
+            Path("src/app.py"), Path("src/generated/schema.py")
+        )
+    assert not caught
 
 
 def test_exclude_removes_paths(repo):
