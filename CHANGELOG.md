@@ -5,6 +5,12 @@ and everything below 1.0 may break without a major bump.
 
 ## Unreleased
 
+### Added
+
+- **Python 3.13 and 3.14** are tested in CI and listed as supported.
+- **OpenSSF Scorecard** runs weekly and on every push to `main`; its badge is in
+  the README. CodeQL scans every pull request.
+
 ### Changed
 
 - **Whetstone is now Apache-2.0**, relicensed from AGPL-3.0-or-later, and the CLA
