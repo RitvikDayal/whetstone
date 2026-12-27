@@ -21,6 +21,7 @@ import os
 import re
 import stat
 import subprocess
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, NoReturn
@@ -66,6 +67,24 @@ def _git(project_root: Path, args: list[str]) -> str:
 def _git_prefix(project_root: Path) -> str:
     """Where *project_root* sits inside the worktree: "" or "apps/web/"."""
     return _git(project_root, ["rev-parse", "--show-prefix"]).rstrip("\r\n")
+
+
+def _warn_unmatched_patterns(
+    field: str, patterns: list[str], paths: list[str]
+) -> None:
+    """Surface valid boundary entries that match no current tracked file."""
+    for pattern in patterns:
+        # Include negations subtract paths from an earlier pattern; they are not
+        # standalone selectors and therefore have no meaningful match count.
+        if field == "include" and pattern.startswith("!"):
+            continue
+        if not any(_spec([pattern]).match_file(path) for path in paths):
+            warnings.warn(
+                f"boundaries.{field} pattern {pattern!r} matches no tracked files; "
+                "check the pattern or the current project tree.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def git_tracked(project_root: Path) -> list[Path]:
@@ -125,6 +144,20 @@ def resolve_files(
 
     prefix = _git_prefix(project_root)
     candidates = git_tracked(project_root)
+    prefix_paths: list[str] = []
+    for repo_rel in candidates:
+        posix = repo_rel.as_posix()
+        if prefix:
+            if not posix.startswith(prefix):
+                raise GitError(
+                    f"`git ls-files` returned {ascii(posix)}, which is outside "
+                    f"the project root {project_root}."
+                )
+            posix = posix[len(prefix) :]
+        if (project_root / Path(posix)).is_file():
+            prefix_paths.append(posix)
+    _warn_unmatched_patterns("include", boundaries.include, prefix_paths)
+    _warn_unmatched_patterns("never_touch", boundaries.never_touch, prefix_paths)
     if changed_only:
         changed = _git_changed(project_root, base_branch)
         # Both sides are repo-root relative here. This is the only frame in
